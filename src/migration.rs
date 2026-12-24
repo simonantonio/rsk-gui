@@ -195,6 +195,116 @@ pub fn parse_links(input: &str) -> Result<Vec<MigrationItem>, String> {
     Ok(items)
 }
 
+fn put_varint(out: &mut Vec<u8>, mut v: u64) {
+    loop {
+        let b = (v & 0x7f) as u8;
+        v >>= 7;
+        if v == 0 {
+            out.push(b);
+            return;
+        }
+        out.push(b | 0x80);
+    }
+}
+
+fn put_bytes(out: &mut Vec<u8>, field: u64, data: &[u8]) {
+    put_varint(out, (field << 3) | 2);
+    put_varint(out, data.len() as u64);
+    out.extend_from_slice(data);
+}
+
+fn put_num(out: &mut Vec<u8>, field: u64, v: u64) {
+    put_varint(out, field << 3);
+    put_varint(out, v);
+}
+
+fn b64_encode(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |a, (i, b)| a | (u32::from(*b) << (16 - 8 * i)));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(T[((n >> (18 - 6 * i)) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+fn percent_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 8);
+    for c in s.bytes() {
+        match c {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(c as char),
+            _ => out.push_str(&format!("%{c:02X}")),
+        }
+    }
+    out
+}
+
+pub fn exportable(d: &Draft) -> Result<(), String> {
+    if !matches!(d.digits, 6 | 8) {
+        return Err(format!("{} digits can't be written in Google's format (6 or 8 only)", d.digits));
+    }
+    Ok(())
+}
+
+fn encode_entry(d: &Draft) -> Vec<u8> {
+    let mut e = Vec::new();
+    put_bytes(&mut e, 1, &d.secret);
+    let name = if d.issuer.is_empty() {
+        d.name.clone()
+    } else {
+        format!("{}:{}", d.issuer, d.name)
+    };
+    put_bytes(&mut e, 2, name.as_bytes());
+    put_bytes(&mut e, 3, d.issuer.as_bytes());
+    put_num(
+        &mut e,
+        4,
+        match d.algo {
+            Algo::Sha1 => 1,
+            Algo::Sha256 => 2,
+            Algo::Sha512 => 3,
+        },
+    );
+    put_num(&mut e, 5, if d.digits == 8 { 2 } else { 1 });
+    put_num(&mut e, 6, if d.kind == Kind::Hotp { 1 } else { 2 });
+    if d.kind == Kind::Hotp {
+        put_num(&mut e, 7, u64::from(d.counter));
+    }
+    e
+}
+
+pub fn encode_links(drafts: &[&Draft], per_code: usize, batch_id: u32) -> Vec<Zeroizing<String>> {
+    let per_code = per_code.max(1);
+    let batches: Vec<&[&Draft]> = drafts.chunks(per_code).collect();
+    let total = batches.len();
+    batches
+        .into_iter()
+        .enumerate()
+        .map(|(i, group)| {
+            let mut payload = Zeroizing::new(Vec::new());
+            for d in group {
+                let entry = Zeroizing::new(encode_entry(d));
+                put_bytes(&mut payload, 1, &entry);
+            }
+            put_num(&mut payload, 2, 1);
+            put_num(&mut payload, 3, total as u64);
+            put_num(&mut payload, 4, i as u64);
+            put_num(&mut payload, 5, u64::from(batch_id));
+            let b64 = Zeroizing::new(b64_encode(&payload));
+            Zeroizing::new(format!("{SCHEME}offline?data={}", percent_encode(&b64)))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 #[path = "migration_tests.rs"]
 mod tests;

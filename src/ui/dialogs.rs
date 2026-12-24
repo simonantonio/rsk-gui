@@ -29,6 +29,8 @@ pub fn show_all(app: &mut App, ctx: &egui::Context) {
         confirm(app, ctx);
     } else if app.unlock.is_some() {
         unlock(app, ctx);
+    } else if app.oath.export.is_some() {
+        super::oath::export_dialog(app, ctx);
     } else if app.oath.import.is_some() {
         super::oath::import_dialog(app, ctx);
     } else if app.oath.add.is_some() {

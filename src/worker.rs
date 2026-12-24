@@ -53,6 +53,7 @@ pub enum ErrKind {
     MultipleDevices,
     NoDevice,
     Locked,
+    NoOathPin,
 }
 
 #[derive(Debug, Clone)]
@@ -85,10 +86,10 @@ impl From<String> for OpError {
 
 impl From<OathErr> for OpError {
     fn from(e: OathErr) -> Self {
-        let kind = if e == OathErr::Locked {
-            ErrKind::Locked
-        } else {
-            ErrKind::Plain
+        let kind = match e {
+            OathErr::Locked => ErrKind::Locked,
+            OathErr::NoPin => ErrKind::NoOathPin,
+            _ => ErrKind::Plain,
         };
         OpError::of(kind, e.to_string())
     }
@@ -125,6 +126,8 @@ pub enum Cmd {
     OathReveal { raw_name: Vec<u8>, kind: Kind, period: u32, touch: bool },
     OathPut(Box<Draft>),
     OathPutMany(Vec<Draft>),
+    OathExport { pin: Zeroizing<String> },
+    OathSetPin { pin: Zeroizing<String> },
     OathDelete { raw_name: Vec<u8>, summary: String },
     AuditRead,
     AuditVerify,
@@ -172,6 +175,11 @@ pub struct VerifyReport {
     pub unavailable: bool,
 }
 
+pub struct ExportBundle {
+    pub drafts: Vec<Draft>,
+    pub missed: Vec<(String, String)>,
+}
+
 pub enum Outcome {
     Snapshot(Box<DeviceSnapshot>),
     Retries(Result<Retries, OpError>),
@@ -186,6 +194,8 @@ pub enum Outcome {
     OathCode(Result<RevealedCode, OpError>),
     OathAdded(Result<String, OpError>),
     OathImported(Vec<(String, Result<(), OpError>)>),
+    OathExported(Result<ExportBundle, OpError>),
+    OathPinSet(Result<(), OpError>),
     OathDeleted { summary: String, result: Result<(), OpError> },
     Audit(Result<AuditLog, OpError>),
     Verify(Result<VerifyReport, OpError>),
@@ -465,6 +475,8 @@ impl Worker {
             } => Outcome::OathCode(self.oath_reveal(id, raw_name, kind, period, touch)),
             Cmd::OathPut(d) => Outcome::OathAdded(self.oath_put(&d)),
             Cmd::OathPutMany(ds) => Outcome::OathImported(self.oath_put_many(&ds)),
+            Cmd::OathExport { pin } => Outcome::OathExported(self.oath_export(id, &pin)),
+            Cmd::OathSetPin { pin } => Outcome::OathPinSet(self.oath_set_pin(id, &pin)),
             Cmd::OathDelete { raw_name, summary } => Outcome::OathDeleted {
                 summary,
                 result: self.oath_delete(&raw_name),
@@ -695,6 +707,35 @@ impl Worker {
             }
         }
         out
+    }
+
+    fn oath_set_pin(&mut self, id: u64, pin: &str) -> Result<(), OpError> {
+        let (mut card, info) = self.oath_card()?;
+        self.send(Event::NeedTouch {
+            id,
+            cancellable: false,
+        });
+        Ok(oath::set_pin(card.as_mut(), info.locked, pin)?)
+    }
+
+    fn oath_export(&mut self, id: u64, pin: &str) -> Result<ExportBundle, OpError> {
+        let (mut card, info) = self.oath_card()?;
+        let accounts = oath::list(card.as_mut(), info.locked)?;
+        oath::verify_pin(card.as_mut(), pin)?;
+        self.send(Event::NeedTouch {
+            id,
+            cancellable: false,
+        });
+        oath::export_arm(card.as_mut())?;
+        let mut drafts = Vec::with_capacity(accounts.len());
+        let mut missed = Vec::new();
+        for a in &accounts {
+            match oath::export_one(card.as_mut(), a) {
+                Ok(d) => drafts.push(d),
+                Err(e) => missed.push((a.full_name(), e.to_string())),
+            }
+        }
+        Ok(ExportBundle { drafts, missed })
     }
 
     fn oath_delete(&mut self, raw_name: &[u8]) -> Result<(), OpError> {

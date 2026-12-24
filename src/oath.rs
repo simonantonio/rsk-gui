@@ -12,6 +12,10 @@ const INS_LIST: u8 = 0xA1;
 const INS_CALCULATE: u8 = 0xA2;
 const INS_CALC_ALL: u8 = 0xA4;
 const INS_SEND_REMAINING: u8 = 0xA5;
+const INS_VERIFY_PIN: u8 = 0xB2;
+const INS_SET_PIN: u8 = 0xB4;
+const INS_EXPORT: u8 = 0xB6;
+const TAG_PASSWORD: u8 = 0x80;
 
 const TAG_NAME: u8 = 0x71;
 const TAG_NAME_LIST: u8 = 0x72;
@@ -90,6 +94,10 @@ pub enum OathErr {
     NotFound,
     Rejected(String),
     Full,
+    NoPin,
+    BadPin,
+    PinSet,
+    NoExport,
     Card(String),
 }
 
@@ -107,6 +115,16 @@ impl std::fmt::Display for OathErr {
             OathErr::NotFound => write!(f, "The key has no account with that name."),
             OathErr::Rejected(m) => write!(f, "The key rejected the request: {m}"),
             OathErr::Full => write!(f, "The key cannot store any more OATH accounts (255 maximum)."),
+            OathErr::NoPin => write!(f, "No OATH PIN is set on this key yet."),
+            OathErr::BadPin => write!(
+                f,
+                "That OATH PIN was wrong. The key counts wrong attempts and locks the PIN when they run out, so stop and check it before trying again."
+            ),
+            OathErr::PinSet => write!(f, "An OATH PIN is already set on this key."),
+            OathErr::NoExport => write!(
+                f,
+                "This key's firmware has no export command. It needs the RS-Key fork built with the oath-export feature."
+            ),
             OathErr::Card(m) => write!(f, "{m}"),
         }
     }
@@ -464,6 +482,106 @@ pub fn put(card: &mut dyn Card, locked: bool, d: &Draft) -> Result<String, OathE
     let r = exchange(card, &ccid::apdu(0x00, INS_PUT, 0x00, 0x00, &data))?;
     check_sw(&r, locked)?;
     Ok(name)
+}
+
+pub fn set_pin(card: &mut dyn Card, locked: bool, pin: &str) -> Result<(), OathErr> {
+    if locked {
+        return Err(OathErr::Locked);
+    }
+    let data = zeroize::Zeroizing::new(tlv(TAG_PASSWORD, pin.as_bytes()));
+    let r = exchange(card, &ccid::apdu(0x00, INS_SET_PIN, 0x00, 0x00, &data))?;
+    match r.sw {
+        0x6985 => Err(OathErr::PinSet),
+        _ => check_sw(&r, locked),
+    }
+}
+
+pub fn verify_pin(card: &mut dyn Card, pin: &str) -> Result<(), OathErr> {
+    let data = zeroize::Zeroizing::new(tlv(TAG_PASSWORD, pin.as_bytes()));
+    let r = exchange(card, &ccid::apdu(0x00, INS_VERIFY_PIN, 0x00, 0x00, &data))?;
+    match r.sw {
+        ccid::SW_OK => Ok(()),
+        0x6985 => Err(OathErr::NoPin),
+        0x6982 => Err(OathErr::BadPin),
+        0x6D00 => Err(OathErr::NoExport),
+        sw => Err(OathErr::Card(format!("the key answered {sw:04X}"))),
+    }
+}
+
+pub fn export_arm(card: &mut dyn Card) -> Result<(), OathErr> {
+    let r = exchange(card, &ccid::apdu(0x00, INS_EXPORT, 0x00, 0x00, &[]))?;
+    match r.sw {
+        ccid::SW_OK => Ok(()),
+        0x6D00 | 0x6E00 | 0x6A86 => Err(OathErr::NoExport),
+        0x6982 => Err(OathErr::TouchDenied),
+        sw => Err(OathErr::Card(format!("the key answered {sw:04X}"))),
+    }
+}
+
+pub fn algo_from_nibble(n: u8) -> Option<Algo> {
+    match n {
+        0x01 => Some(Algo::Sha1),
+        0x02 => Some(Algo::Sha256),
+        0x03 => Some(Algo::Sha512),
+        _ => None,
+    }
+}
+
+pub fn parse_export(acct: &Account, data: &[u8]) -> Result<Draft, OathErr> {
+    let mut key: Option<&[u8]> = None;
+    let mut imf: Option<&[u8]> = None;
+    for (tag, val) in parse_tlvs(data) {
+        match tag {
+            TAG_KEY => key = Some(val),
+            TAG_IMF => imf = Some(val),
+            _ => {}
+        }
+    }
+    let key = key.ok_or_else(|| OathErr::Card("the export answer had no key".into()))?;
+    if key.len() < 3 {
+        return Err(OathErr::Card("the export answer was too short".into()));
+    }
+    let kind = match key[0] & 0xF0 {
+        TYPE_HOTP => Kind::Hotp,
+        TYPE_TOTP => Kind::Totp,
+        _ => return Err(OathErr::Card("unknown account type in the export".into())),
+    };
+    let algo = algo_from_nibble(key[0] & 0x0F)
+        .ok_or_else(|| OathErr::Card("unknown algorithm in the export".into()))?;
+    let mut secret = zeroize::Zeroizing::new(key[2..].to_vec());
+    if secret.len() == SECRET_MIN {
+        while secret.len() > 1 && secret.last() == Some(&0) {
+            secret.pop();
+        }
+    }
+    let mut d = Draft::blank();
+    d.kind = kind;
+    d.algo = algo;
+    d.digits = key[1];
+    d.secret = secret;
+    d.issuer = acct.issuer.clone().unwrap_or_default();
+    d.name = acct.label.clone();
+    d.period = acct.period;
+    d.touch = acct.touch;
+    if let Some(i) = imf
+        && i.len() >= 4
+    {
+        let tail = &i[i.len() - 4..];
+        d.counter = u32::from_be_bytes([tail[0], tail[1], tail[2], tail[3]]);
+    }
+    Ok(d)
+}
+
+pub fn export_one(card: &mut dyn Card, acct: &Account) -> Result<Draft, OathErr> {
+    let data = tlv(TAG_NAME, &acct.raw_name);
+    let r = exchange(card, &ccid::apdu(0x00, INS_EXPORT, 0x01, 0x00, &data))?;
+    match r.sw {
+        ccid::SW_OK => {}
+        0x6982 => return Err(OathErr::TouchDenied),
+        0x6984 => return Err(OathErr::NotFound),
+        sw => return Err(OathErr::Card(format!("the key answered {sw:04X}"))),
+    }
+    parse_export(acct, &r.data)
 }
 
 #[cfg(test)]

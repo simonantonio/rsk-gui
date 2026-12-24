@@ -374,6 +374,23 @@ fn passkeys_audit_and_oath_against_the_emulator() {
     let Outcome::Oath(Ok(data)) = rig.call(Cmd::OathList) else { panic!() };
     assert_eq!(data.rows.len(), 5);
 
+    let Outcome::OathExported(Err(e)) = rig.call(Cmd::OathExport { pin: zeroize::Zeroizing::new("2468".into()) }) else { panic!("export") };
+    assert_eq!(e.kind, worker::ErrKind::NoOathPin, "{}", e.msg);
+    let Outcome::OathPinSet(r) = rig.call(Cmd::OathSetPin { pin: zeroize::Zeroizing::new("2468".into()) }) else { panic!() };
+    r.unwrap();
+    let Outcome::OathExported(Err(e)) = rig.call(Cmd::OathExport { pin: zeroize::Zeroizing::new("0000".into()) }) else { panic!() };
+    assert!(e.msg.contains("wrong"), "{}", e.msg);
+    let Outcome::OathExported(Ok(bundle)) = rig.call(Cmd::OathExport { pin: zeroize::Zeroizing::new("2468".into()) }) else { panic!("export ok") };
+    assert!(bundle.missed.is_empty(), "{:?}", bundle.missed);
+    assert_eq!(bundle.drafts.len(), 5);
+    let sha256 = bundle.drafts.iter().find(|d| d.name == "Sha256Acct").unwrap();
+    assert_eq!(&sha256.secret[..], b"12345678901234567890123456789012");
+    assert!(matches!(sha256.algo, Algo::Sha256));
+    let refs: Vec<&Draft> = bundle.drafts.iter().collect();
+    let links = crate::migration::encode_links(&refs, 4, 1);
+    let back = crate::migration::parse_links(&links.iter().map(|l| l.as_str()).collect::<Vec<_>>().join(" ")).unwrap();
+    assert_eq!(back.len(), 5);
+
     let Outcome::Led(r) = rig.call(Cmd::LedRead) else { panic!() };
     eprintln!("led read: {:?}", r.map(|c| c.steady).map_err(|e| e.msg));
 }

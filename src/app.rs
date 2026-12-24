@@ -175,6 +175,50 @@ impl AddForm {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ExportPhase {
+    Form,
+    SetPin,
+    Showing,
+}
+
+pub struct ExportState {
+    pub phase: ExportPhase,
+    pub pin: Zeroizing<String>,
+    pub pin2: Zeroizing<String>,
+    pub error: Option<String>,
+    pub codes: Vec<Zeroizing<String>>,
+    pub textures: Vec<egui::TextureHandle>,
+    pub index: usize,
+    pub notes: Vec<String>,
+    pub count: usize,
+    pub shown_at: Instant,
+}
+
+impl ExportState {
+    pub fn new() -> Self {
+        ExportState {
+            phase: ExportPhase::Form,
+            pin: Zeroizing::new(String::new()),
+            pin2: Zeroizing::new(String::new()),
+            error: None,
+            codes: Vec::new(),
+            textures: Vec::new(),
+            index: 0,
+            notes: Vec::new(),
+            count: 0,
+            shown_at: Instant::now(),
+        }
+    }
+
+    pub fn scrub(&mut self) {
+        self.pin.zeroize();
+        self.pin2.zeroize();
+        self.codes.clear();
+        self.textures.clear();
+    }
+}
+
 pub struct ImportRow {
     pub draft: Draft,
     pub skip: Option<String>,
@@ -207,6 +251,7 @@ pub struct OathView {
     pub revealed: HashMap<Vec<u8>, Revealed>,
     pub add: Option<AddForm>,
     pub import: Option<ImportState>,
+    pub export: Option<ExportState>,
     pub loaded_at: Option<Instant>,
 }
 
@@ -347,6 +392,24 @@ impl App {
         });
         let _ = self.tx.send(Request { id, cmd });
         id
+    }
+
+    pub fn export_start(&mut self) {
+        let Some(st) = self.oath.export.as_mut() else { return };
+        st.error = None;
+        let pin = st.pin.clone();
+        self.send(Cmd::OathExport { pin }, "Exporting accounts");
+    }
+
+    pub fn export_set_pin(&mut self) {
+        let Some(st) = self.oath.export.as_mut() else { return };
+        st.error = None;
+        if *st.pin != *st.pin2 {
+            st.error = Some("The two PINs don't match.".into());
+            return;
+        }
+        let pin = st.pin.clone();
+        self.send(Cmd::OathSetPin { pin }, "Setting the OATH PIN");
     }
 
     pub fn pin_set(&self) -> bool {
@@ -733,6 +796,72 @@ impl App {
                 }
                 self.fail(&e);
             }
+            Outcome::OathExported(result) => match result {
+                Ok(bundle) => {
+                    let mut notes: Vec<String> = bundle
+                        .missed
+                        .iter()
+                        .map(|(n, e)| format!("{n}: could not be read ({e})"))
+                        .collect();
+                    let mut ok = Vec::new();
+                    for d in &bundle.drafts {
+                        let label = crate::oath::encode_name(&d.issuer, &d.name, d.kind, d.period);
+                        match crate::migration::exportable(d) {
+                            Err(why) => notes.push(format!("{label}: left out, {why}")),
+                            Ok(()) => {
+                                if d.kind == Kind::Totp && d.period != 30 {
+                                    notes.push(format!(
+                                        "{label}: uses a {} s period, which Google's format can't carry, so the importer will assume 30 s",
+                                        d.period
+                                    ));
+                                }
+                                ok.push(d);
+                            }
+                        }
+                    }
+                    let batch_id = (worker::now_unix() & 0x7fff_ffff) as u32;
+                    let codes = crate::migration::encode_links(&ok, 4, batch_id);
+                    let count = ok.len();
+                    if let Some(st) = self.oath.export.as_mut() {
+                        st.pin.zeroize();
+                        st.pin2.zeroize();
+                        st.codes = codes;
+                        st.notes = notes;
+                        st.count = count;
+                        st.index = 0;
+                        st.textures.clear();
+                        st.shown_at = Instant::now();
+                        st.phase = ExportPhase::Showing;
+                    }
+                }
+                Err(e) => {
+                    if let Some(st) = self.oath.export.as_mut() {
+                        st.pin.zeroize();
+                        if e.kind == ErrKind::NoOathPin {
+                            st.phase = ExportPhase::SetPin;
+                            st.error = Some("This key has no OATH PIN yet. Choose one now.".into());
+                        } else {
+                            st.error = Some(e.msg.clone());
+                        }
+                    }
+                }
+            },
+            Outcome::OathPinSet(result) => match result {
+                Ok(()) => {
+                    if let Some(st) = self.oath.export.as_mut() {
+                        st.phase = ExportPhase::Form;
+                        st.pin.zeroize();
+                        st.pin2.zeroize();
+                        st.error = None;
+                    }
+                    self.toast("OATH PIN set. Enter it to continue the export.", Tone::Good);
+                }
+                Err(e) => {
+                    if let Some(st) = self.oath.export.as_mut() {
+                        st.error = Some(e.msg.clone());
+                    }
+                }
+            },
             Outcome::OathImported(results) => {
                 self.oath.import = None;
                 let total = results.len();

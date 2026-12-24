@@ -5,7 +5,7 @@ use eframe::egui::{self, Frame, Id, Margin, Modal, RichText, Stroke, TextEdit};
 
 use super::theme::*;
 use super::widgets::*;
-use crate::app::{Action, AddForm, AddMode, App, Confirm, ImportRow, ImportState};
+use crate::app::{Action, AddForm, AddMode, App, Confirm, ExportPhase, ExportState, ImportRow, ImportState};
 use crate::oath::{self, Algo, Kind, Slot};
 use crate::migration;
 use crate::otpauth::{self, Draft};
@@ -72,6 +72,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     .clicked()
                 {
                     app.oath.add = Some(AddForm::new());
+                }
+                if ui
+                    .add_enabled(!app.busy() && !data.rows.is_empty(), egui::Button::new("Export..."))
+                    .clicked()
+                {
+                    app.oath.export = Some(ExportState::new());
                 }
             });
         });
@@ -452,8 +458,7 @@ pub fn add_dialog(app: &mut App, ctx: &egui::Context) {
                 let name = oath::encode_name(it.draft.issuer.trim(), it.draft.name.trim(), it.draft.kind, it.draft.period);
                 let replaces = existing.iter().any(|n| n.as_slice() == name.as_bytes());
                 let valid = it.skip.is_none() && oath::validate_draft(&it.draft).is_ok();
-                let skip = it.skip.or_else(|| oath::validate_draft(&it.draft).err());
-                ImportRow { draft: it.draft, skip, selected: valid, replaces }
+                ImportRow { draft: it.draft, skip: it.skip, selected: valid, replaces }
             })
             .collect();
         app.oath.import = Some(ImportState { rows, touch_all: false });
@@ -505,6 +510,12 @@ pub fn add_dialog(app: &mut App, ctx: &egui::Context) {
 
 pub fn import_dialog(app: &mut App, ctx: &egui::Context) {
     let busy = app.busy();
+    let existing: Vec<Vec<u8>> = app
+        .oath
+        .data
+        .as_ref()
+        .map(|d| d.rows.iter().map(|r| r.account.raw_name.clone()).collect())
+        .unwrap_or_default();
     let count = app.oath.data.as_ref().map(|d| d.rows.len()).unwrap_or(0);
     let mut cancel = false;
     let mut go = false;
@@ -527,6 +538,7 @@ pub fn import_dialog(app: &mut App, ctx: &egui::Context) {
                 ui.add_space(4.0);
                 let found = format!("Found {} accounts. Tick the ones to copy to the key.", st.rows.len());
                 ui.label(dim(&found));
+                ui.label(dim("Edit the issuer or name to rename an account before it is stored."));
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if ui.small_button("All").clicked() {
@@ -541,23 +553,41 @@ pub fn import_dialog(app: &mut App, ctx: &egui::Context) {
                     }
                 });
                 egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
-                    for r in st.rows.iter_mut() {
-                        let name = oath::encode_name(r.draft.issuer.trim(), r.draft.name.trim(), r.draft.kind, r.draft.period);
+                    for (i, r) in st.rows.iter_mut().enumerate() {
+                        let problem = r.skip.clone().or_else(|| oath::validate_draft(&r.draft).err());
+                        if problem.is_some() {
+                            r.selected = false;
+                        }
                         ui.horizontal(|ui| {
-                            ui.add_enabled(r.skip.is_none(), egui::Checkbox::without_text(&mut r.selected));
-                            ui.label(RichText::new(if name.is_empty() { "(no name)".into() } else { name }).strong());
-                            let kind = match r.draft.kind {
-                                Kind::Totp => "TOTP",
-                                Kind::Hotp => "HOTP",
-                            };
-                            let detail = format!("{kind}, {} digits, {}", r.draft.digits, r.draft.algo.label());
-                            ui.label(dim(&detail));
+                            ui.add_enabled(problem.is_none(), egui::Checkbox::without_text(&mut r.selected));
+                            ui.add(
+                                TextEdit::singleline(&mut r.draft.issuer)
+                                    .id_salt(("import_issuer", i))
+                                    .hint_text("Issuer")
+                                    .desired_width(130.0),
+                            );
+                            ui.add(
+                                TextEdit::singleline(&mut r.draft.name)
+                                    .id_salt(("import_name", i))
+                                    .hint_text("Account name")
+                                    .desired_width(210.0),
+                            );
                         });
-                        if let Some(why) = &r.skip {
+                        let kind = match r.draft.kind {
+                            Kind::Totp => "TOTP",
+                            Kind::Hotp => "HOTP",
+                        };
+                        let detail = format!("    {kind}, {} digits, {}", r.draft.digits, r.draft.algo.label());
+                        ui.label(dim(&detail));
+                        let stored =
+                            oath::encode_name(r.draft.issuer.trim(), r.draft.name.trim(), r.draft.kind, r.draft.period);
+                        r.replaces = existing.iter().any(|n| n.as_slice() == stored.as_bytes());
+                        if let Some(why) = &problem {
                             ui.colored_label(BAD, format!("    Can't import: {why}"));
                         } else if r.replaces {
                             ui.colored_label(WARN, "    Already on the key. Importing overwrites its secret.");
                         }
+                        ui.add_space(4.0);
                     }
                 });
                 ui.add_space(8.0);
@@ -601,5 +631,206 @@ pub fn import_dialog(app: &mut App, ctx: &egui::Context) {
                 .collect();
             app.run_action(Action::OathImport(drafts));
         }
+    }
+}
+
+
+fn qr_image(data: &str) -> Option<egui::ColorImage> {
+    use qrcode::{EcLevel, QrCode};
+    let code = QrCode::with_error_correction_level(data.as_bytes(), EcLevel::M).ok()?;
+    let width = code.width();
+    let quiet = 4usize;
+    let scale = 6usize;
+    let side = (width + quiet * 2) * scale;
+    let colors = code.to_colors();
+    let mut pixels = vec![egui::Color32::WHITE; side * side];
+    for y in 0..width {
+        for x in 0..width {
+            if colors[y * width + x] == qrcode::Color::Dark {
+                for dy in 0..scale {
+                    for dx in 0..scale {
+                        let px = (x + quiet) * scale + dx;
+                        let py = (y + quiet) * scale + dy;
+                        pixels[py * side + px] = egui::Color32::BLACK;
+                    }
+                }
+            }
+        }
+    }
+    Some(egui::ColorImage::new([side, side], pixels))
+}
+
+const EXPORT_IDLE_SECS: u64 = 120;
+
+pub fn export_dialog(app: &mut App, ctx: &egui::Context) {
+    let busy = app.busy();
+    let mut cancel = false;
+    let mut go_export = false;
+    let mut go_setpin = false;
+    {
+        let Some(st) = app.oath.export.as_mut() else { return };
+        if st.phase == ExportPhase::Showing {
+            if st.shown_at.elapsed().as_secs() >= EXPORT_IDLE_SECS {
+                cancel = true;
+            }
+            if st.textures.len() != st.codes.len() {
+                st.textures = st
+                    .codes
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, c)| {
+                        qr_image(c).map(|img| ctx.load_texture(format!("export_qr_{i}"), img, egui::TextureOptions::NEAREST))
+                    })
+                    .collect();
+            }
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        }
+        let m = Modal::new(Id::unique("oath_export"))
+            .frame(
+                Frame::new()
+                    .fill(CARD)
+                    .stroke(Stroke::new(1.0, STROKE))
+                    .corner_radius(14)
+                    .inner_margin(Margin::same(22)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(480.0);
+                match st.phase {
+                    ExportPhase::Form => {
+                        ui.label(RichText::new("Export accounts as QR codes").size(19.0).strong());
+                        ui.add_space(6.0);
+                        ui.label(dim("This reads every secret off the key and draws it as a Google Authenticator transfer QR code. Anyone who can see or photograph those codes can copy your 2FA, so do it somewhere private."));
+                        ui.add_space(6.0);
+                        ui.label(dim("You need the OATH PIN (not the FIDO PIN), then one press of the BOOT button for the whole export. The key counts wrong PIN attempts."));
+                        ui.add_space(8.0);
+                        ui.label(dim("OATH PIN"));
+                        let r = ui.add(
+                            TextEdit::singleline(&mut *st.pin)
+                                .id(Id::unique("export_pin"))
+                                .password(true)
+                                .desired_width(f32::INFINITY),
+                        );
+                        if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !st.pin.is_empty() && !busy {
+                            go_export = true;
+                        }
+                        if let Some(e) = &st.error {
+                            ui.add_space(4.0);
+                            ui.colored_label(BAD, e);
+                        }
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(!busy && !st.pin.is_empty(), primary_button("Export"))
+                                .clicked()
+                            {
+                                go_export = true;
+                            }
+                            if ui.button("Cancel").clicked() {
+                                cancel = true;
+                            }
+                        });
+                    }
+                    ExportPhase::SetPin => {
+                        ui.label(RichText::new("Set an OATH PIN").size(19.0).strong());
+                        ui.add_space(6.0);
+                        ui.label(dim("Export is gated by a PIN stored on the key. Choose one now. Setting it asks for one BOOT press. Write it down: the key locks the PIN after too many wrong tries."));
+                        ui.add_space(8.0);
+                        ui.label(dim("New PIN"));
+                        ui.add(TextEdit::singleline(&mut *st.pin).id(Id::unique("export_pin_a")).password(true).desired_width(f32::INFINITY));
+                        ui.label(dim("Again"));
+                        ui.add(TextEdit::singleline(&mut *st.pin2).id(Id::unique("export_pin_b")).password(true).desired_width(f32::INFINITY));
+                        if let Some(e) = &st.error {
+                            ui.add_space(4.0);
+                            ui.colored_label(BAD, e);
+                        }
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(!busy && st.pin.len() >= 4, primary_button("Set PIN"))
+                                .clicked()
+                            {
+                                go_setpin = true;
+                            }
+                            if ui.button("Cancel").clicked() {
+                                cancel = true;
+                            }
+                        });
+                    }
+                    ExportPhase::Showing => {
+                        let left = EXPORT_IDLE_SECS.saturating_sub(st.shown_at.elapsed().as_secs());
+                        ui.label(RichText::new("Scan with Google Authenticator").size(19.0).strong());
+                        ui.add_space(4.0);
+                        let intro = format!(
+                            "{} accounts in {} code(s). On the other device choose Import accounts, then scan each code in turn. This window closes itself in {left} s.",
+                            st.count,
+                            st.codes.len()
+                        );
+                        ui.label(dim(&intro));
+                        ui.add_space(8.0);
+                        if st.codes.is_empty() {
+                            ui.colored_label(BAD, "Nothing could be exported.");
+                        } else if let Some(tex) = st.textures.get(st.index) {
+                            ui.vertical_centered(|ui| {
+                                ui.image((tex.id(), egui::vec2(300.0, 300.0)));
+                                ui.add_space(4.0);
+                                ui.label(dim(&format!("Code {} of {}", st.index + 1, st.codes.len())));
+                            });
+                            ui.horizontal(|ui| {
+                                if ui.add_enabled(st.index > 0, egui::Button::new("Previous")).clicked() {
+                                    st.index -= 1;
+                                }
+                                if ui.add_enabled(st.index + 1 < st.codes.len(), egui::Button::new("Next")).clicked() {
+                                    st.index += 1;
+                                }
+                            });
+                        } else {
+                            ui.colored_label(BAD, "A code was too big to draw.");
+                        }
+                        if !st.notes.is_empty() {
+                            ui.add_space(8.0);
+                            for n in &st.notes {
+                                ui.colored_label(WARN, n);
+                            }
+                        }
+                        ui.add_space(12.0);
+                        if ui.add(primary_button("Done")).clicked() {
+                            cancel = true;
+                        }
+                    }
+                }
+            });
+        if m.should_close() {
+            cancel = true;
+        }
+    }
+    if cancel {
+        if let Some(mut st) = app.oath.export.take() {
+            st.scrub();
+        }
+        super::dialogs::clear_text_state(ctx, "export_pin");
+        super::dialogs::clear_text_state(ctx, "export_pin_a");
+        super::dialogs::clear_text_state(ctx, "export_pin_b");
+    } else if go_export {
+        app.export_start();
+    } else if go_setpin {
+        app.export_set_pin();
+    }
+}
+
+#[cfg(test)]
+mod qr_tests {
+    use super::qr_image;
+
+    #[test]
+    fn rendered_qr_decodes_with_zbar() {
+        let Ok(out) = std::env::var("RSK_QR_PPM") else { return };
+        let text = "otpauth-migration://offline?data=CjEKFDEyMzQ1Njc4OTAxMjM0NTY3ODkwEhFhbGljZUBleGFtcGxlLmNvbRoHRXhhbXBsZSABKAEwAg%3D%3D";
+        let img = qr_image(text).unwrap();
+        let [w, h] = img.size();
+        let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
+        for p in img.pixels() {
+            ppm.extend_from_slice(&[p.r(), p.g(), p.b()]);
+        }
+        std::fs::write(out, ppm).unwrap();
     }
 }

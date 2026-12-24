@@ -10,7 +10,7 @@ It talks to the key directly over USB HID (FIDO) and PC/SC (the smart-card apple
 
 - Overview of the key: identity, PIN state, secure boot, seed backup, and which applets answer.
 - Passkeys: unlock with your FIDO2 PIN, see which sites have a passkey, delete one.
-- Authenticator codes: list the OATH accounts on the key, show live TOTP codes with a countdown, generate HOTP codes, add an account from an `otpauth://` link or a base32 secret, import a whole Google Authenticator export (paste the `otpauth-migration://` text and tick which accounts to copy), delete one.
+- Authenticator codes: list the OATH accounts on the key, show live TOTP codes with a countdown, generate HOTP codes, add an account from an `otpauth://` link or a base32 secret, import a whole Google Authenticator export (paste the `otpauth-migration://` text, rename accounts and tick which to copy), export every account back out as Google Authenticator QR codes, delete one.
 - Audit log: read the key's journal, grouped by power cycle. Verify identity says so when the board has no OTP device key yet.
 - PIV and OpenPGP: status only (PIN attempts left, keys loaded). Manage them with `ykman` and `gpg`.
 - LED: animated previews of what the key's light does in each state, and controls for effect, colour, brightness and speed.
@@ -56,3 +56,7 @@ Shortcuts: F5 refreshes, Ctrl+1 to Ctrl+7 switch pages, Ctrl+L locks the PIN ses
 AGPL-3.0-only, the same as RS-Key, because the app includes RS-Key code. See `LICENSE`.
 
 Not affiliated with Yubico or the RS-Key project.
+
+## Exporting accounts
+
+A stock RS-Key never gives a secret back, so Export only works on a key running my fork with the `oath-export` feature built in (`scripts/build.sh --features oath-export` in https://github.com/simonantonio/RS-Key, branch `simon/oath-export-and-capacity`). It asks for the OATH PIN, which is separate from the FIDO PIN, then one press of BOOT for the whole export, then draws the QR codes. They stay on screen for two minutes and nothing is written to disk.
