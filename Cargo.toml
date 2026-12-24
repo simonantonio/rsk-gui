@@ -22,6 +22,8 @@ bip39 = { version = "2", features = ["zeroize"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 zeroize = "1"
 qrcode = { version = "0.15", default-features = false }
+rqrr = "0.10"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp"] }
 rsk-slip39 = { git = "https://github.com/TheMaxMur/RS-Key", tag = "v0.5.0" }
 
 [workspace]

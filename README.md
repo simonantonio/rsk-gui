@@ -10,7 +10,7 @@ It talks to the key directly over USB HID (FIDO) and PC/SC (the smart-card apple
 
 - Overview of the key: identity, PIN state, secure boot, seed backup, and which applets answer.
 - Passkeys: unlock with your FIDO2 PIN, see which sites have a passkey, delete one.
-- Authenticator codes: list the OATH accounts on the key, show live TOTP codes with a countdown, generate HOTP codes, add an account from an `otpauth://` link or a base32 secret, import a whole Google Authenticator export (paste the `otpauth-migration://` text, rename accounts and tick which to copy), export every account back out as Google Authenticator QR codes, delete one.
+- Authenticator codes: list the OATH accounts on the key, show live TOTP codes with a countdown, generate HOTP codes, add an account from an `otpauth://` link or a base32 secret, import a whole Google Authenticator export (load a screenshot or photo of each QR code, or paste the `otpauth-migration://` text, then rename accounts and tick which to copy), export every account back out as Google Authenticator QR codes, delete one.
 - Audit log: read the key's journal, grouped by power cycle. Verify identity says so when the board has no OTP device key yet.
 - PIV and OpenPGP: status only (PIN attempts left, keys loaded). Manage them with `ykman` and `gpg`.
 - LED: animated previews of what the key's light does in each state, and controls for effect, colour, brightness and speed.

@@ -204,3 +204,20 @@ mod tests {
         assert_eq!(group_digits("12"), "12");
     }
 }
+
+pub fn planned_card(ui: &mut Ui, title: &str, blurb: &str, items: &[(&str, &str)]) {
+    card(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(title).size(16.0).strong());
+            chip(ui, "planned", Tone::Muted);
+        });
+        ui.label(RichText::new(blurb).color(DIM).size(13.0));
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            for (label, why) in items {
+                ui.add_enabled(false, egui::Button::new(*label))
+                    .on_disabled_hover_text(*why);
+            }
+        });
+    });
+}

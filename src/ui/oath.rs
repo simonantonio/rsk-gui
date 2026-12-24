@@ -293,6 +293,63 @@ pub fn build_draft(f: &AddForm) -> Result<Draft, String> {
     }
 }
 
+enum ScanSource {
+    Pick,
+    Path(std::path::PathBuf),
+    Bytes(std::sync::Arc<[u8]>),
+}
+
+fn start_scan(f: &mut AddForm, ctx: &egui::Context, source: ScanSource) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let ctx = ctx.clone();
+    f.scan = Some(rx);
+    f.error = None;
+    f.notice = None;
+    std::thread::spawn(move || {
+        let result = match source {
+            ScanSource::Pick => match crate::qrscan::pick_file() {
+                Ok(Some(p)) => crate::qrscan::scan_file(&p),
+                Ok(None) => Ok(Vec::new()),
+                Err(e) => Err(e),
+            },
+            ScanSource::Path(p) => crate::qrscan::scan_file(&p),
+            ScanSource::Bytes(b) => crate::qrscan::scan_bytes(&b),
+        };
+        let _ = tx.send(result);
+        ctx.request_repaint();
+    });
+}
+
+fn apply_scan(f: &mut AddForm, codes: Vec<zeroize::Zeroizing<String>>) {
+    if codes.is_empty() {
+        return;
+    }
+    let mut migration = 0;
+    let mut plain = 0;
+    for c in &codes {
+        if c.starts_with("otpauth-migration://") {
+            if !f.migration.is_empty() && !f.migration.ends_with('\n') {
+                f.migration.push('\n');
+            }
+            f.migration.push_str(c);
+            migration += 1;
+        } else if c.starts_with("otpauth://") {
+            f.uri = c.clone();
+            plain += 1;
+        }
+    }
+    if migration > 0 {
+        f.mode = AddMode::Migrate;
+        let total = f.migration.lines().filter(|l| l.starts_with("otpauth-migration://")).count();
+        f.notice = Some(format!("Read {migration} QR code(s). {total} loaded so far; load the next one or press Review."));
+    } else if plain > 0 {
+        f.mode = AddMode::Uri;
+        f.notice = Some("Read the QR code. Press Review.".into());
+    } else {
+        f.error = Some("That QR code isn't an authenticator link (otpauth:// or otpauth-migration://).".into());
+    }
+}
+
 pub fn add_dialog(app: &mut App, ctx: &egui::Context) {
     let busy = app.busy();
     let existing: Vec<Vec<u8>> = app
@@ -307,6 +364,31 @@ pub fn add_dialog(app: &mut App, ctx: &egui::Context) {
     let mut cancel = false;
     {
         let Some(f) = app.oath.add.as_mut() else { return };
+        if let Some(rx) = &f.scan {
+            match rx.try_recv() {
+                Ok(Ok(codes)) => {
+                    f.scan = None;
+                    apply_scan(f, codes);
+                }
+                Ok(Err(e)) => {
+                    f.scan = None;
+                    f.error = Some(e);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => f.scan = None,
+            }
+        }
+        if f.scan.is_none() {
+            let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+            if let Some(file) = dropped.into_iter().next() {
+                let path = file.path();
+                if !path.as_os_str().is_empty() {
+                    start_scan(f, ctx, ScanSource::Path(path.to_path_buf()));
+                } else if let Ok(b) = file.bytes() {
+                    start_scan(f, ctx, ScanSource::Bytes(std::sync::Arc::from(b)));
+                }
+            }
+        }
         let m = Modal::new(Id::unique("oath_add"))
             .frame(
                 Frame::new()
@@ -340,7 +422,7 @@ pub fn add_dialog(app: &mut App, ctx: &egui::Context) {
                     }
                     AddMode::Migrate => {
                         ui.label(dim(
-                            "In Google Authenticator choose Transfer accounts, then Export accounts. Photograph the QR code with another device, decode it to text, and paste the otpauth-migration:// link or links here.",
+                            "In Google Authenticator choose Transfer accounts, then Export accounts. Photograph or screenshot each QR code and load the picture below, or paste the otpauth-migration:// text here.",
                         ));
                         ui.add(
                             TextEdit::multiline(&mut *f.migration)
@@ -401,6 +483,25 @@ pub fn add_dialog(app: &mut App, ctx: &egui::Context) {
                             }
                             ui.end_row();
                         });
+                    }
+                }
+                if f.mode != AddMode::Manual {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(f.scan.is_none(), egui::Button::new("Read a QR image..."))
+                            .clicked()
+                        {
+                            start_scan(f, ctx, ScanSource::Pick);
+                        }
+                        if f.scan.is_some() {
+                            ui.spinner();
+                        } else {
+                            ui.label(dim("or drop a screenshot onto this window"));
+                        }
+                    });
+                    if let Some(n) = &f.notice {
+                        ui.colored_label(GOOD, n);
                     }
                 }
                 ui.add_space(6.0);
@@ -826,7 +927,7 @@ mod qr_tests {
         let Ok(out) = std::env::var("RSK_QR_PPM") else { return };
         let text = "otpauth-migration://offline?data=CjEKFDEyMzQ1Njc4OTAxMjM0NTY3ODkwEhFhbGljZUBleGFtcGxlLmNvbRoHRXhhbXBsZSABKAEwAg%3D%3D";
         let img = qr_image(text).unwrap();
-        let [w, h] = img.size();
+        let [w, h] = img.resolution();
         let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
         for p in img.pixels() {
             ppm.extend_from_slice(&[p.r(), p.g(), p.b()]);

@@ -74,6 +74,20 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         ui.label(small_dim("See certificates and slots:"));
         command(app, ui, "ykman piv info");
     });
+    ui.add_space(6.0);
+    planned_card(
+        ui,
+        "PIV management",
+        "Certificates and keys for sign-in, SSH and S/MIME.",
+        &[
+            ("View certificates", "List slots 9a, 9c, 9d and 9e with their certificates"),
+            ("Generate key", "Make a key in a slot and a self-signed certificate"),
+            ("Import certificate", "Load an existing certificate into a slot"),
+            ("Change PIN", "The PIN is still the factory default"),
+            ("Change PUK", "Unblocks the PIN"),
+            ("Management key", "Needed to write keys and certificates"),
+        ],
+    );
     ui.add_space(10.0);
     card_titled(ui, "OpenPGP", Some("Signing, encryption and authentication keys for gpg."), |ui| {
         kv_row(ui, "Applet", |ui| match (up, snap.applets.openpgp) {
@@ -96,6 +110,20 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         ui.label(small_dim("See the card from gpg:"));
         command(app, ui, "gpg --card-status");
     });
+    ui.add_space(6.0);
+    planned_card(
+        ui,
+        "OpenPGP management",
+        "Talks to the card directly, so it won't fight gpg's scdaemon for the reader.",
+        &[
+            ("Generate keys", "On-card generation of the signing, encryption and authentication keys"),
+            ("Change PINs", "User PIN and admin PIN"),
+            ("Set reset code", "A fresh card has none, so the reset code shows 0 tries"),
+            ("Touch policy", "Require BOOT per signature, decryption or authentication"),
+            ("Export public key", "Save the public half as a file to share or back up"),
+            ("Public key URL", "Store where your public key lives, so a new machine can fetch it"),
+        ],
+    );
     ui.add_space(10.0);
     card_titled(ui, "Yubico OTP", None, |ui| {
         kv_row(ui, "Applet", |ui| match (up, snap.applets.otp) {
@@ -105,4 +133,17 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         });
         command(app, ui, "ykman otp info");
     });
+    ui.add_space(6.0);
+    planned_card(
+        ui,
+        "Yubico OTP slots",
+        "The two slots behind the key's button.",
+        &[
+            ("Show slots", "Which of slot 1 and slot 2 are programmed"),
+            ("Yubico OTP", "Program a slot for a Yubico OTP validation server"),
+            ("Static password", "Type a fixed string on a long press"),
+            ("Challenge-response", "HMAC-SHA1 for tools like KeePassXC and LUKS"),
+            ("Delete a slot", "Clear slot 1 or 2"),
+        ],
+    );
 }

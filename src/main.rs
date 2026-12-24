@@ -19,6 +19,7 @@ mod ledfx;
 mod migration;
 mod oath;
 mod otpauth;
+mod qrscan;
 mod pin;
 mod ui;
 mod worker;

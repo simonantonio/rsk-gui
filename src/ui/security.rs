@@ -61,6 +61,20 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         });
         ui.add_space(6.0);
     }
+    planned_card(
+        ui,
+        "Key management",
+        "Settings that are only in the rsk command-line tool today.",
+        &[
+            ("Identify key", "Blink this key's LED so you can tell two keys apart"),
+            ("Set FIDO PIN", "Set or change the PIN that protects passkeys"),
+            ("Hardware settings", "Touch timeout, USB identity strings and LED wiring"),
+            ("Seed backup", "Back up the FIDO seed as words and restore it onto another key"),
+            ("Soft lock", "Lock the key until it is unlocked again"),
+            ("Reboot to BOOTSEL", "Put the key in firmware-update mode without unplugging it"),
+        ],
+    );
+    ui.add_space(8.0);
     ui.label(small_dim(
         "This page only reads. Fusing, flashing, PIN changes and seed backup are in the rsk command-line tool.",
     ));
