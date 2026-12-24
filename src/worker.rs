@@ -129,6 +129,9 @@ pub enum Cmd {
     OathPutMany(Vec<Draft>),
     OathExport { pin: Zeroizing<String> },
     OathSetPin { pin: Zeroizing<String> },
+    PgpRead,
+    PgpSetTouch { admin: Zeroizing<String>, modes: [u8; 3] },
+    PgpSetUrl { admin: Zeroizing<String>, url: String },
     CredChange { kind: CredKind, current: Zeroizing<String>, new: Zeroizing<String> },
     OathDelete { raw_name: Vec<u8>, summary: String },
     AuditRead,
@@ -199,6 +202,8 @@ pub enum Outcome {
     OathExported(Result<ExportBundle, OpError>),
     OathPinSet(Result<(), OpError>),
     CredChanged { kind: CredKind, result: Result<(), OpError> },
+    PgpSettings(Result<crate::pgpcard::PgpSettings, OpError>),
+    PgpWritten(Result<(), OpError>),
     OathDeleted { summary: String, result: Result<(), OpError> },
     Audit(Result<AuditLog, OpError>),
     Verify(Result<VerifyReport, OpError>),
@@ -479,6 +484,18 @@ impl Worker {
             Cmd::OathPut(d) => Outcome::OathAdded(self.oath_put(&d)),
             Cmd::OathPutMany(ds) => Outcome::OathImported(self.oath_put_many(&ds)),
             Cmd::OathExport { pin } => Outcome::OathExported(self.oath_export(id, &pin)),
+            Cmd::PgpRead => Outcome::PgpSettings(
+                self.open_card()
+                    .and_then(|mut c| crate::pgpcard::read_settings(c.as_mut()).map_err(OpError::plain)),
+            ),
+            Cmd::PgpSetTouch { admin, modes } => Outcome::PgpWritten(
+                self.open_card()
+                    .and_then(|mut c| crate::pgpcard::write_touch(c.as_mut(), &admin, modes).map_err(OpError::plain)),
+            ),
+            Cmd::PgpSetUrl { admin, url } => Outcome::PgpWritten(
+                self.open_card()
+                    .and_then(|mut c| crate::pgpcard::write_url(c.as_mut(), &admin, &url).map_err(OpError::plain)),
+            ),
             Cmd::CredChange { kind, current, new } => Outcome::CredChanged {
                 kind,
                 result: self.cred_change(kind, &current, &new),

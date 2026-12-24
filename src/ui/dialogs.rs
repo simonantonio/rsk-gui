@@ -29,6 +29,8 @@ pub fn show_all(app: &mut App, ctx: &egui::Context) {
         confirm(app, ctx);
     } else if app.cred.is_some() {
         cred(app, ctx);
+    } else if app.pgp.is_some() {
+        pgp_settings(app, ctx);
     } else if app.unlock.is_some() {
         unlock(app, ctx);
     } else if app.oath.export.is_some() {
@@ -365,5 +367,96 @@ fn cred(app: &mut App, ctx: &egui::Context) {
         clear_text_state(ctx, "cred_confirm");
     } else if submit {
         app.cred_submit();
+    }
+}
+
+fn pgp_settings(app: &mut App, ctx: &egui::Context) {
+    use crate::pgpcard::{UIF_OFF, UIF_ON, touch_label};
+    let busy = app.busy();
+    let mut save_touch = false;
+    let mut save_url = false;
+    let mut close = false;
+    {
+        let Some(d) = app.pgp.as_mut() else { return };
+        let m = Modal::new(Id::unique("pgp_settings")).frame(modal_frame()).show(ctx, |ui| {
+            ui.set_width(470.0);
+            ui.label(RichText::new("OpenPGP settings").size(19.0).strong());
+            ui.add_space(4.0);
+            ui.label(small_dim("Both changes need the admin PIN."));
+            ui.add_space(8.0);
+            ui.label(RichText::new("Touch policy").strong());
+            ui.label(small_dim("Require a press of the key's button before it signs, decrypts or logs you in."));
+            let names = ["Signing", "Decrypting", "Logging in (SSH)"];
+            for (i, name) in names.iter().enumerate() {
+                let current = d.loaded.as_ref().and_then(|l| l.touch[i]);
+                let editable = crate::pgpcard::PgpSettings::touch_editable(current);
+                ui.horizontal(|ui| {
+                    ui.label(dim(name));
+                    if editable {
+                        egui::ComboBox::from_id_salt(("pgp_touch", i))
+                            .selected_text(touch_label(Some(d.touch[i])))
+                            .show_ui(ui, |ui| {
+                                for m in [UIF_OFF, UIF_ON] {
+                                    ui.selectable_value(&mut d.touch[i], m, touch_label(Some(m)));
+                                }
+                            });
+                    } else {
+                        ui.label(touch_label(current));
+                    }
+                });
+            }
+            ui.add_space(10.0);
+            ui.label(RichText::new("Public key address").strong());
+            ui.label(small_dim("Where your public key can be downloaded. A new computer can then fetch it straight from the card."));
+            ui.add(
+                TextEdit::singleline(&mut d.url)
+                    .id(Id::unique("pgp_url"))
+                    .hint_text("https://example.com/my-key.asc")
+                    .desired_width(f32::INFINITY),
+            );
+            ui.add_space(10.0);
+            ui.label(dim("Admin PIN"));
+            ui.add(
+                TextEdit::singleline(&mut *d.admin)
+                    .id(Id::unique("pgp_admin"))
+                    .password(true)
+                    .desired_width(f32::INFINITY),
+            );
+            if let Some(e) = &d.error {
+                ui.add_space(6.0);
+                ui.colored_label(BAD, e);
+            }
+            if let Some(i) = &d.info {
+                ui.add_space(6.0);
+                ui.colored_label(GOOD, i);
+            }
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                let ready = !d.admin.is_empty() && d.loaded.is_some() && !busy;
+                if ui.add_enabled(ready, primary_button("Save touch policy")).clicked() {
+                    save_touch = true;
+                }
+                if ui.add_enabled(ready, egui::Button::new("Save address")).clicked() {
+                    save_url = true;
+                }
+                if ui.button("Close").clicked() {
+                    close = true;
+                }
+            });
+        });
+        if m.should_close() {
+            close = true;
+        }
+    }
+    if close {
+        if let Some(mut d) = app.pgp.take() {
+            zeroize::Zeroize::zeroize(&mut d.admin);
+        }
+        clear_text_state(ctx, "pgp_admin");
+        clear_text_state(ctx, "pgp_url");
+    } else if save_touch {
+        app.pgp_save_touch();
+    } else if save_url {
+        app.pgp_save_url();
     }
 }

@@ -125,6 +125,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             cred_button(app, ui, up, CredKind::PgpUnblockWithAdmin, "Unblock with admin PIN");
             cred_button(app, ui, up, CredKind::PgpUnblockWithResetCode, "Unblock with reset code");
         });
+        ui.horizontal_wrapped(|ui| {
+            if ui.add_enabled(up && !app.busy(), egui::Button::new("Touch policy and key address...")).clicked() {
+                app.pgp_open();
+            }
+        });
         ui.add_space(4.0);
         ui.label(small_dim(
             "A reset code of 0 tries just means none is set yet. It is optional: the admin PIN can unblock the user PIN too.",
@@ -142,9 +147,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         "Needs the app to speak the card protocol itself. Until then the gpg help above covers each of these.",
         &[
             ("Generate keys", "On-card generation of the signing, encryption and authentication keys"),
-            ("Touch policy", "Require BOOT per signature, decryption or authentication"),
             ("Export public key", "Save the public half as a file to share or back up"),
-            ("Public key URL", "Store where your public key lives, so a new machine can fetch it"),
         ],
     );
     ui.add_space(10.0);

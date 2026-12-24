@@ -391,7 +391,7 @@ fn passkeys_audit_and_oath_against_the_emulator() {
     let back = crate::migration::parse_links(&links.iter().map(|l| l.as_str()).collect::<Vec<_>>().join(" ")).unwrap();
     assert_eq!(back.len(), 5);
 
-    let mut cred = |rig: &mut Rig, kind: crate::cardpin::CredKind, cur: &str, new: &str| -> Result<(), String> {
+    let cred = |rig: &mut Rig, kind: crate::cardpin::CredKind, cur: &str, new: &str| -> Result<(), String> {
         let Outcome::CredChanged { result, .. } = rig.call(Cmd::CredChange {
             kind,
             current: zeroize::Zeroizing::new(cur.into()),
@@ -418,6 +418,25 @@ fn passkeys_audit_and_oath_against_the_emulator() {
     cred(&mut rig, K::PgpUnblockWithResetCode, "resetcode1", "viarc1234").unwrap();
     cred(&mut rig, K::PgpUnblockWithAdmin, "adminpin99", "viaadmin12").unwrap();
     cred(&mut rig, K::PgpUser, "viaadmin12", "123456").unwrap();
+
+    let Outcome::PgpWritten(r) = rig.call(Cmd::PgpSetTouch {
+        admin: zeroize::Zeroizing::new("adminpin99".into()),
+        modes: [1, 0, 1],
+    }) else { panic!() };
+    r.unwrap();
+    let Outcome::PgpWritten(r) = rig.call(Cmd::PgpSetUrl {
+        admin: zeroize::Zeroizing::new("adminpin99".into()),
+        url: "https://example.com/key.asc".into(),
+    }) else { panic!() };
+    r.unwrap();
+    let Outcome::PgpSettings(Ok(s)) = rig.call(Cmd::PgpRead) else { panic!() };
+    assert_eq!(s.touch, [Some(1), Some(0), Some(1)]);
+    assert_eq!(s.url, "https://example.com/key.asc");
+    let Outcome::PgpWritten(r) = rig.call(Cmd::PgpSetTouch {
+        admin: zeroize::Zeroizing::new("wrongadmin".into()),
+        modes: [0, 0, 0],
+    }) else { panic!() };
+    assert!(r.unwrap_err().msg.contains("tries left"));
 
     let Outcome::Led(r) = rig.call(Cmd::LedRead) else { panic!() };
     eprintln!("led read: {:?}", r.map(|c| c.steady).map_err(|e| e.msg));

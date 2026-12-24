@@ -21,6 +21,7 @@ mod migration;
 mod oath;
 mod otpauth;
 mod qrscan;
+mod pgpcard;
 mod pin;
 mod ui;
 mod worker;

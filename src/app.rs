@@ -223,6 +223,28 @@ impl ExportState {
     }
 }
 
+pub struct PgpDialog {
+    pub loaded: Option<crate::pgpcard::PgpSettings>,
+    pub touch: [u8; 3],
+    pub url: String,
+    pub admin: Zeroizing<String>,
+    pub error: Option<String>,
+    pub info: Option<String>,
+}
+
+impl PgpDialog {
+    pub fn new() -> Self {
+        PgpDialog {
+            loaded: None,
+            touch: [0; 3],
+            url: String::new(),
+            admin: Zeroizing::new(String::new()),
+            error: None,
+            info: None,
+        }
+    }
+}
+
 pub struct CredForm {
     pub kind: crate::cardpin::CredKind,
     pub current: Zeroizing<String>,
@@ -325,6 +347,7 @@ pub struct App {
     pub unlock: Option<UnlockDialog>,
     pub confirm: Option<Confirm>,
     pub cred: Option<CredForm>,
+    pub pgp: Option<PgpDialog>,
     pub passkeys: PasskeyView,
     pub oath: OathView,
     pub audit: AuditView,
@@ -375,6 +398,7 @@ impl App {
             unlock: None,
             confirm: None,
             cred: None,
+            pgp: None,
             passkeys: PasskeyView::default(),
             oath: OathView::default(),
             audit: AuditView::default(),
@@ -424,6 +448,27 @@ impl App {
         });
         let _ = self.tx.send(Request { id, cmd });
         id
+    }
+
+    pub fn pgp_open(&mut self) {
+        self.pgp = Some(PgpDialog::new());
+        self.send(Cmd::PgpRead, "Reading OpenPGP settings");
+    }
+
+    pub fn pgp_save_touch(&mut self) {
+        let Some(d) = self.pgp.as_mut() else { return };
+        d.error = None;
+        d.info = None;
+        let (admin, modes) = (d.admin.clone(), d.touch);
+        self.send(Cmd::PgpSetTouch { admin, modes }, "Saving touch policy");
+    }
+
+    pub fn pgp_save_url(&mut self) {
+        let Some(d) = self.pgp.as_mut() else { return };
+        d.error = None;
+        d.info = None;
+        let (admin, url) = (d.admin.clone(), d.url.clone());
+        self.send(Cmd::PgpSetUrl { admin, url }, "Saving the public key address");
     }
 
     pub fn cred_submit(&mut self) {
@@ -859,6 +904,38 @@ impl App {
                     self.refresh_snapshot();
                 }
             },
+            Outcome::PgpSettings(result) => {
+                if let Some(d) = self.pgp.as_mut() {
+                    match result {
+                        Ok(s) => {
+                            for i in 0..3 {
+                                d.touch[i] = match s.touch[i] {
+                                    Some(m) if crate::pgpcard::PgpSettings::touch_editable(Some(m)) => m,
+                                    _ => 0,
+                                };
+                            }
+                            d.url = s.url.clone();
+                            d.loaded = Some(s);
+                        }
+                        Err(e) => d.error = Some(e.msg),
+                    }
+                }
+            }
+            Outcome::PgpWritten(result) => {
+                if let Some(d) = self.pgp.as_mut() {
+                    match result {
+                        Ok(()) => {
+                            d.admin.zeroize();
+                            d.info = Some("Saved.".into());
+                        }
+                        Err(e) => {
+                            d.admin.zeroize();
+                            d.error = Some(e.msg);
+                        }
+                    }
+                }
+                self.send(Cmd::PgpRead, "Reading OpenPGP settings");
+            }
             Outcome::OathExported(result) => match result {
                 Ok(bundle) => {
                     let mut notes: Vec<String> = bundle
