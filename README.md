@@ -59,4 +59,4 @@ Not affiliated with Yubico or the RS-Key project.
 
 ## Exporting accounts
 
-A stock RS-Key never gives a secret back, so Export only works on a key running my fork with the `oath-export` feature built in (`scripts/build.sh --features oath-export` in https://github.com/simonantonio/RS-Key, branch `simon/oath-export-and-capacity`). It asks for the OATH PIN, which is separate from the FIDO PIN, then one press of BOOT for the whole export, then draws the QR codes. They stay on screen for two minutes and nothing is written to disk.
+A stock RS-Key never gives a secret back, so Export only works on a key running my fork with the `oath-export` feature built in (`scripts/build.sh --features oath-export` in https://github.com/simonantonio/RS-Key, branch `oath-export`). It asks for the OATH PIN, which is separate from the FIDO PIN, then one press of BOOT for the whole export, then draws the QR codes. They stay on screen for two minutes and nothing is written to disk.
