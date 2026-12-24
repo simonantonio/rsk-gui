@@ -124,6 +124,7 @@ pub enum Cmd {
     OathList,
     OathReveal { raw_name: Vec<u8>, kind: Kind, period: u32, touch: bool },
     OathPut(Box<Draft>),
+    OathPutMany(Vec<Draft>),
     OathDelete { raw_name: Vec<u8>, summary: String },
     AuditRead,
     AuditVerify,
@@ -184,6 +185,7 @@ pub enum Outcome {
     Oath(Result<OathData, OpError>),
     OathCode(Result<RevealedCode, OpError>),
     OathAdded(Result<String, OpError>),
+    OathImported(Vec<(String, Result<(), OpError>)>),
     OathDeleted { summary: String, result: Result<(), OpError> },
     Audit(Result<AuditLog, OpError>),
     Verify(Result<VerifyReport, OpError>),
@@ -462,6 +464,7 @@ impl Worker {
                 touch,
             } => Outcome::OathCode(self.oath_reveal(id, raw_name, kind, period, touch)),
             Cmd::OathPut(d) => Outcome::OathAdded(self.oath_put(&d)),
+            Cmd::OathPutMany(ds) => Outcome::OathImported(self.oath_put_many(&ds)),
             Cmd::OathDelete { raw_name, summary } => Outcome::OathDeleted {
                 summary,
                 result: self.oath_delete(&raw_name),
@@ -659,6 +662,39 @@ impl Worker {
     fn oath_put(&mut self, d: &Draft) -> Result<String, OpError> {
         let (mut card, info) = self.oath_card()?;
         Ok(oath::put(card.as_mut(), info.locked, d)?)
+    }
+
+    fn oath_put_many(&mut self, drafts: &[Draft]) -> Vec<(String, Result<(), OpError>)> {
+        let (mut card, info) = match self.oath_card() {
+            Ok(v) => v,
+            Err(e) => {
+                return drafts
+                    .iter()
+                    .map(|d| (d.name.clone(), Err(e.clone())))
+                    .collect();
+            }
+        };
+        let mut out = Vec::with_capacity(drafts.len());
+        let mut dead: Option<OpError> = None;
+        for d in drafts {
+            let label = oath::encode_name(d.issuer.trim(), d.name.trim(), d.kind, d.period);
+            if let Some(e) = &dead {
+                out.push((label, Err(e.clone())));
+                continue;
+            }
+            match oath::put(card.as_mut(), info.locked, d) {
+                Ok(_) => out.push((label, Ok(()))),
+                Err(e) => {
+                    let rejected = matches!(e, oath::OathErr::Rejected(_));
+                    let err = OpError::from(e);
+                    if !rejected {
+                        dead = Some(err.clone());
+                    }
+                    out.push((label, Err(err)));
+                }
+            }
+        }
+        out
     }
 
     fn oath_delete(&mut self, raw_name: &[u8]) -> Result<(), OpError> {

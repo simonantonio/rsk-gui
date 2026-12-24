@@ -16,6 +16,7 @@ mod credman;
 mod hid;
 mod led;
 mod ledfx;
+mod migration;
 mod oath;
 mod otpauth;
 mod pin;

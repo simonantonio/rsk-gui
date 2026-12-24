@@ -5,8 +5,9 @@ use eframe::egui::{self, Frame, Id, Margin, Modal, RichText, Stroke, TextEdit};
 
 use super::theme::*;
 use super::widgets::*;
-use crate::app::{Action, AddForm, AddMode, App, Confirm};
+use crate::app::{Action, AddForm, AddMode, App, Confirm, ImportRow, ImportState};
 use crate::oath::{self, Algo, Kind, Slot};
+use crate::migration;
 use crate::otpauth::{self, Draft};
 use crate::worker::{OathRow, now_unix};
 
@@ -269,6 +270,7 @@ pub fn build_draft(f: &AddForm) -> Result<Draft, String> {
             d.touch = f.touch;
             Ok(d)
         }
+        AddMode::Migrate => Err("Use Review to read the export link.".into()),
         AddMode::Manual => {
             let mut d = Draft::blank();
             d.kind = f.kind;
@@ -295,6 +297,7 @@ pub fn add_dialog(app: &mut App, ctx: &egui::Context) {
         .unwrap_or_default();
     let count = existing.len();
     let mut review: Option<Draft> = None;
+    let mut import_items: Option<Vec<migration::MigrationItem>> = None;
     let mut cancel = false;
     {
         let Some(f) = app.oath.add.as_mut() else { return };
@@ -313,6 +316,7 @@ pub fn add_dialog(app: &mut App, ctx: &egui::Context) {
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut f.mode, AddMode::Uri, "Paste an otpauth:// link");
                     ui.selectable_value(&mut f.mode, AddMode::Manual, "Enter details");
+                    ui.selectable_value(&mut f.mode, AddMode::Migrate, "Google Authenticator export");
                 });
                 ui.add_space(6.0);
                 match f.mode {
@@ -325,6 +329,19 @@ pub fn add_dialog(app: &mut App, ctx: &egui::Context) {
                                 .id(Id::unique("oath_uri"))
                                 .password(!f.show_secret)
                                 .hint_text("otpauth://totp/Issuer:name?secret=...")
+                                .desired_width(f32::INFINITY),
+                        );
+                    }
+                    AddMode::Migrate => {
+                        ui.label(dim(
+                            "In Google Authenticator choose Transfer accounts, then Export accounts. Photograph the QR code with another device, decode it to text, and paste the otpauth-migration:// link or links here.",
+                        ));
+                        ui.add(
+                            TextEdit::multiline(&mut *f.migration)
+                                .id(Id::unique("oath_migration"))
+                                .password(!f.show_secret)
+                                .hint_text("otpauth-migration://offline?data=...")
+                                .desired_rows(4)
                                 .desired_width(f32::INFINITY),
                         );
                     }
@@ -390,6 +407,12 @@ pub fn add_dialog(app: &mut App, ctx: &egui::Context) {
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     if ui.add_enabled(!busy, primary_button("Review...")).clicked() {
+                        if f.mode == AddMode::Migrate {
+                            match migration::parse_links(&f.migration) {
+                                Ok(items) => import_items = Some(items),
+                                Err(e) => f.error = Some(e),
+                            }
+                        } else {
                         match build_draft(f) {
                             Ok(d) => match oath::validate_draft(&d) {
                                 Ok(_) => {
@@ -399,6 +422,7 @@ pub fn add_dialog(app: &mut App, ctx: &egui::Context) {
                                 Err(e) => f.error = Some(e),
                             },
                             Err(e) => f.error = Some(e),
+                        }
                         }
                     }
                     if ui.button("Cancel").clicked() {
@@ -416,6 +440,23 @@ pub fn add_dialog(app: &mut App, ctx: &egui::Context) {
         }
         super::dialogs::clear_text_state(ctx, "oath_uri");
         super::dialogs::clear_text_state(ctx, "oath_secret");
+        super::dialogs::clear_text_state(ctx, "oath_migration");
+    } else if let Some(items) = import_items {
+        if let Some(mut f) = app.oath.add.take() {
+            f.scrub();
+        }
+        super::dialogs::clear_text_state(ctx, "oath_migration");
+        let rows = items
+            .into_iter()
+            .map(|it| {
+                let name = oath::encode_name(it.draft.issuer.trim(), it.draft.name.trim(), it.draft.kind, it.draft.period);
+                let replaces = existing.iter().any(|n| n.as_slice() == name.as_bytes());
+                let valid = it.skip.is_none() && oath::validate_draft(&it.draft).is_ok();
+                let skip = it.skip.or_else(|| oath::validate_draft(&it.draft).err());
+                ImportRow { draft: it.draft, skip, selected: valid, replaces }
+            })
+            .collect();
+        app.oath.import = Some(ImportState { rows, touch_all: false });
     } else if let Some(d) = review {
         let name = oath::validate_draft(&d).unwrap_or_default();
         let replaces = existing.iter().any(|n| n.as_slice() == name.as_bytes());
@@ -458,5 +499,107 @@ pub fn add_dialog(app: &mut App, ctx: &egui::Context) {
             danger: replaces,
             action: Some(Action::OathPut(Box::new(d))),
         });
+    }
+}
+
+
+pub fn import_dialog(app: &mut App, ctx: &egui::Context) {
+    let busy = app.busy();
+    let count = app.oath.data.as_ref().map(|d| d.rows.len()).unwrap_or(0);
+    let mut cancel = false;
+    let mut go = false;
+    {
+        let Some(st) = app.oath.import.as_mut() else { return };
+        let picked = st.rows.iter().filter(|r| r.selected).count();
+        let new_ones = st.rows.iter().filter(|r| r.selected && !r.replaces).count();
+        let over = count + new_ones > 255;
+        let m = Modal::new(Id::unique("oath_import"))
+            .frame(
+                Frame::new()
+                    .fill(CARD)
+                    .stroke(Stroke::new(1.0, STROKE))
+                    .corner_radius(14)
+                    .inner_margin(Margin::same(22)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(520.0);
+                ui.label(RichText::new("Import from Google Authenticator").size(19.0).strong());
+                ui.add_space(4.0);
+                let found = format!("Found {} accounts. Tick the ones to copy to the key.", st.rows.len());
+                ui.label(dim(&found));
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.small_button("All").clicked() {
+                        for r in st.rows.iter_mut().filter(|r| r.skip.is_none()) {
+                            r.selected = true;
+                        }
+                    }
+                    if ui.small_button("None").clicked() {
+                        for r in st.rows.iter_mut() {
+                            r.selected = false;
+                        }
+                    }
+                });
+                egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                    for r in st.rows.iter_mut() {
+                        let name = oath::encode_name(r.draft.issuer.trim(), r.draft.name.trim(), r.draft.kind, r.draft.period);
+                        ui.horizontal(|ui| {
+                            ui.add_enabled(r.skip.is_none(), egui::Checkbox::without_text(&mut r.selected));
+                            ui.label(RichText::new(if name.is_empty() { "(no name)".into() } else { name }).strong());
+                            let kind = match r.draft.kind {
+                                Kind::Totp => "TOTP",
+                                Kind::Hotp => "HOTP",
+                            };
+                            let detail = format!("{kind}, {} digits, {}", r.draft.digits, r.draft.algo.label());
+                            ui.label(dim(&detail));
+                        });
+                        if let Some(why) = &r.skip {
+                            ui.colored_label(BAD, format!("    Can't import: {why}"));
+                        } else if r.replaces {
+                            ui.colored_label(WARN, "    Already on the key. Importing overwrites its secret.");
+                        }
+                    }
+                });
+                ui.add_space(8.0);
+                ui.checkbox(&mut st.touch_all, "Require a touch every time a code is shown");
+                if over {
+                    ui.colored_label(BAD, format!("The key holds 255 accounts and has {count}. Untick some."));
+                }
+                ui.add_space(6.0);
+                ui.label(dim("The secrets are stored on the key and can't be read back out. Keep Google Authenticator until you've checked the codes."));
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(!busy && picked > 0 && !over, primary_button(&format!("Import {picked} accounts")))
+                        .clicked()
+                    {
+                        go = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if m.should_close() {
+            cancel = true;
+        }
+    }
+    if cancel {
+        app.oath.import = None;
+    } else if go {
+        if let Some(st) = app.oath.import.as_mut() {
+            let touch = st.touch_all;
+            let drafts: Vec<Draft> = st
+                .rows
+                .iter_mut()
+                .filter(|r| r.selected)
+                .map(|r| {
+                    let mut d = std::mem::replace(&mut r.draft, Draft::blank());
+                    d.touch = touch;
+                    d
+                })
+                .collect();
+            app.run_action(Action::OathImport(drafts));
+        }
     }
 }

@@ -365,6 +365,15 @@ fn passkeys_audit_and_oath_against_the_emulator() {
     let Outcome::Oath(Ok(data)) = rig.call(Cmd::OathList) else { panic!() };
     assert_eq!(data.rows.len(), 3);
 
+    let Outcome::OathImported(res) = rig.call(Cmd::OathPutMany(vec![
+        *draft("ImportA", Kind::Totp, Algo::Sha1, false),
+        *draft("ImportB", Kind::Totp, Algo::Sha256, true),
+    ])) else { panic!("import") };
+    assert_eq!(res.len(), 2);
+    assert!(res.iter().all(|(_, r)| r.is_ok()));
+    let Outcome::Oath(Ok(data)) = rig.call(Cmd::OathList) else { panic!() };
+    assert_eq!(data.rows.len(), 5);
+
     let Outcome::Led(r) = rig.call(Cmd::LedRead) else { panic!() };
     eprintln!("led read: {:?}", r.map(|c| c.steady).map_err(|e| e.msg));
 }

@@ -103,6 +103,7 @@ pub enum Action {
     DeletePasskey { credential_id: Vec<u8>, summary: String },
     OathDelete { raw_name: Vec<u8>, summary: String },
     OathPut(Box<Draft>),
+    OathImport(Vec<Draft>),
     OathGenerate { raw_name: Vec<u8>, kind: Kind, period: u32, touch: bool },
     LedSet(LedSetting),
 }
@@ -127,11 +128,13 @@ pub struct UnlockDialog {
 pub enum AddMode {
     Uri,
     Manual,
+    Migrate,
 }
 
 pub struct AddForm {
     pub mode: AddMode,
     pub uri: Zeroizing<String>,
+    pub migration: Zeroizing<String>,
     pub issuer: String,
     pub name: String,
     pub secret: Zeroizing<String>,
@@ -150,6 +153,7 @@ impl AddForm {
         AddForm {
             mode: AddMode::Uri,
             uri: Zeroizing::new(String::new()),
+            migration: Zeroizing::new(String::new()),
             issuer: String::new(),
             name: String::new(),
             secret: Zeroizing::new(String::new()),
@@ -166,8 +170,21 @@ impl AddForm {
 
     pub fn scrub(&mut self) {
         self.uri.zeroize();
+        self.migration.zeroize();
         self.secret.zeroize();
     }
+}
+
+pub struct ImportRow {
+    pub draft: Draft,
+    pub skip: Option<String>,
+    pub selected: bool,
+    pub replaces: bool,
+}
+
+pub struct ImportState {
+    pub rows: Vec<ImportRow>,
+    pub touch_all: bool,
 }
 
 pub struct Revealed {
@@ -189,6 +206,7 @@ pub struct OathView {
     pub filter: String,
     pub revealed: HashMap<Vec<u8>, Revealed>,
     pub add: Option<AddForm>,
+    pub import: Option<ImportState>,
     pub loaded_at: Option<Instant>,
 }
 
@@ -471,6 +489,9 @@ impl App {
             Action::OathPut(d) => {
                 self.send(Cmd::OathPut(d), "Adding account");
             }
+            Action::OathImport(drafts) => {
+                self.send(Cmd::OathPutMany(drafts), "Importing accounts");
+            }
             Action::OathGenerate {
                 raw_name,
                 kind,
@@ -711,6 +732,23 @@ impl App {
                     f.error = Some(e.msg.clone());
                 }
                 self.fail(&e);
+            }
+            Outcome::OathImported(results) => {
+                self.oath.import = None;
+                let total = results.len();
+                let failed: Vec<_> = results.iter().filter(|(_, r)| r.is_err()).collect();
+                if failed.is_empty() {
+                    self.toast(format!("Imported {total} accounts"), Tone::Good);
+                } else {
+                    self.toast(
+                        format!("Imported {} of {total} accounts, {} failed", total - failed.len(), failed.len()),
+                        Tone::Warn,
+                    );
+                    if let Some((name, Err(e))) = failed.first() {
+                        self.toast(format!("{name}: {}", e.msg), Tone::Bad);
+                    }
+                }
+                self.load_oath();
             }
             Outcome::OathDeleted { summary, result } => match result {
                 Ok(()) => {
