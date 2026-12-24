@@ -438,6 +438,37 @@ fn passkeys_audit_and_oath_against_the_emulator() {
     }) else { panic!() };
     assert!(r.unwrap_err().msg.contains("tries left"));
 
+    let pw = |t: &str| zeroize::Zeroizing::new(t.to_string());
+    let Outcome::PgpKeys(r) = rig.call(Cmd::PgpGenerate {
+        name: "Test Person".into(),
+        email: "test@example.com".into(),
+        admin: pw("adminpin99"),
+        user: pw("123456"),
+        replace: true,
+    }) else { panic!("gen") };
+    let made = r.unwrap_or_else(|e| panic!("generate: {}", e.msg));
+    assert_eq!(made.fingerprint.len(), 40);
+    let Outcome::PgpKeys(r) = rig.call(Cmd::PgpExport {
+        name: "Test Person".into(),
+        email: "test@example.com".into(),
+        user: pw("123456"),
+    }) else { panic!("export") };
+    let again = r.unwrap_or_else(|e| panic!("export: {}", e.msg));
+    assert_eq!(again.fingerprint, made.fingerprint);
+    if let Ok(dir) = std::env::var("RSK_KEY_OUT") {
+        std::fs::write(format!("{dir}/generated.asc"), &made.armored).unwrap();
+        std::fs::write(format!("{dir}/exported.asc"), &again.armored).unwrap();
+        std::fs::write(format!("{dir}/fingerprint.txt"), &made.fingerprint).unwrap();
+    }
+    let Outcome::PgpKeys(r) = rig.call(Cmd::PgpGenerate {
+        name: "Test Person".into(),
+        email: "test@example.com".into(),
+        admin: pw("adminpin99"),
+        user: pw("123456"),
+        replace: false,
+    }) else { panic!() };
+    assert!(r.unwrap_err().msg.contains("already has keys"));
+
     let Outcome::Led(r) = rig.call(Cmd::LedRead) else { panic!() };
     eprintln!("led read: {:?}", r.map(|c| c.steady).map_err(|e| e.msg));
 }

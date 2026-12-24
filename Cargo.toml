@@ -12,6 +12,7 @@ hidapi = "2"
 ciborium = "0.2"
 p256 = { version = "0.14", default-features = false, features = ["ecdh", "ecdsa", "getrandom", "precomputed-tables", "std"] }
 sha2 = "0.10"
+sha1 = "0.10"
 hkdf = "0.12"
 hmac = "0.12"
 aes = "0.8"

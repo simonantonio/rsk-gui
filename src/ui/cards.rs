@@ -129,6 +129,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             if ui.add_enabled(up && !app.busy(), egui::Button::new("Touch policy and key address...")).clicked() {
                 app.pgp_open();
             }
+            let has_keys = snap.pgp.as_ref().map(|p| p.keys_present > 0).unwrap_or(false);
+            if ui.add_enabled(up && !app.busy(), egui::Button::new("Make keys on the card...")).clicked() {
+                app.pgp_keys = Some(crate::app::PgpKeyDialog::new(crate::app::KeyMode::Generate, has_keys));
+            }
+            if ui
+                .add_enabled(up && !app.busy() && has_keys, egui::Button::new("Export public key..."))
+                .clicked()
+            {
+                app.pgp_keys = Some(crate::app::PgpKeyDialog::new(crate::app::KeyMode::Export, has_keys));
+            }
         });
         ui.add_space(4.0);
         ui.label(small_dim(
@@ -144,10 +154,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     planned_card(
         ui,
         "More OpenPGP in the app",
-        "Needs the app to speak the card protocol itself. Until then the gpg help above covers each of these.",
+        "Not built yet. The gpg help above covers each of these.",
         &[
-            ("Generate keys", "On-card generation of the signing, encryption and authentication keys"),
-            ("Export public key", "Save the public half as a file to share or back up"),
+            ("RSA and other curves", "Making or exporting keys other than Ed25519 and Curve25519"),
+            ("Import a key", "Move an existing private key onto the card"),
         ],
     );
     ui.add_space(10.0);

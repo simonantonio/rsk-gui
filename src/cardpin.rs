@@ -199,7 +199,7 @@ fn pgp_kdf_active(card: &mut dyn Card) -> Result<bool, String> {
     Ok(r.ok() && !r.data.is_empty() && r.data != KDF_OFF)
 }
 
-fn pgp_verify(card: &mut dyn Card, p2: u8, pin: &str, what: &str) -> Result<(), String> {
+pub(crate) fn pgp_verify(card: &mut dyn Card, p2: u8, pin: &str, what: &str) -> Result<(), String> {
     let r = exchange(card, &ccid::apdu(0x00, INS_VERIFY, 0x00, p2, pin.as_bytes()))?;
     if r.ok() {
         return Ok(());
@@ -215,7 +215,7 @@ fn pgp_verify(card: &mut dyn Card, p2: u8, pin: &str, what: &str) -> Result<(), 
     Err(pin_sw(sw, what, "the reset code or admin PIN"))
 }
 
-fn pgp_start(card: &mut dyn Card) -> Result<(), String> {
+pub(crate) fn pgp_start(card: &mut dyn Card) -> Result<(), String> {
     select(card, PGP_AID, "OpenPGP")?;
     if pgp_kdf_active(card)? {
         return Err("This card hashes its PINs before use (KDF is on), which this app can't do yet. Use `gpg --card-edit`, then `admin`, then `passwd` for now.".into());

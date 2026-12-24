@@ -2947,7 +2947,7 @@ dependencies = [
  "rsk-secret",
  "rsk-sha256",
  "rsk-sha512",
- "sha1",
+ "sha1 0.11.0",
  "sha2 0.11.0",
 ]
 
@@ -2973,6 +2973,7 @@ dependencies = [
  "rqrr",
  "rsk-slip39",
  "rxing",
+ "sha1 0.10.7",
  "sha2 0.10.9",
  "zeroize",
 ]
@@ -3191,6 +3192,17 @@ checksum = "66cf8fedced2fcf12406bcb34223dffb92eaf34908ede12fed414c82b7f00b3e"
 dependencies = [
  "base16ct",
  "serde",
+]
+
+[[package]]
+name = "sha1"
+version = "0.10.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a978451301f4db1d02937a4ab3ccce137717b81826e79b7d49ffe3244a13c3b8"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.2.17",
+ "digest 0.10.7",
 ]
 
 [[package]]

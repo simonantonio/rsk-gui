@@ -31,6 +31,8 @@ pub fn show_all(app: &mut App, ctx: &egui::Context) {
         cred(app, ctx);
     } else if app.pgp.is_some() {
         pgp_settings(app, ctx);
+    } else if app.pgp_keys.is_some() {
+        pgp_keys(app, ctx);
     } else if app.unlock.is_some() {
         unlock(app, ctx);
     } else if app.oath.export.is_some() {
@@ -458,5 +460,156 @@ fn pgp_settings(app: &mut App, ctx: &egui::Context) {
         app.pgp_save_touch();
     } else if save_url {
         app.pgp_save_url();
+    }
+}
+
+fn pgp_keys(app: &mut App, ctx: &egui::Context) {
+    use crate::app::KeyMode;
+    let busy = app.busy();
+    let ctx2 = ctx.clone();
+    let mut go = false;
+    let mut close = false;
+    let mut copy: Option<String> = None;
+    let mut save: Option<String> = None;
+    {
+        let Some(d) = app.pgp_keys.as_mut() else { return };
+        let m = Modal::new(Id::unique("pgp_keys")).frame(modal_frame()).show(ctx, |ui| {
+            ui.set_width(520.0);
+            if let Some(res) = &d.result {
+                ui.label(RichText::new("Your public key").size(19.0).strong());
+                ui.add_space(4.0);
+                ui.label(small_dim("Fingerprint"));
+                ui.label(RichText::new(&res.fingerprint).monospace());
+                ui.add_space(6.0);
+                ui.label(small_dim("Save this somewhere safe. It is the public half only, so it is fine to share. Without it a new computer can't use the card until you export it again."));
+                ui.add_space(6.0);
+                let mut shown = res.armored.clone();
+                egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+                    ui.add(
+                        TextEdit::multiline(&mut shown)
+                            .font(egui::TextStyle::Monospace)
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(8),
+                    );
+                });
+                if let Some(s) = &d.saved {
+                    ui.colored_label(GOOD, s);
+                }
+                if let Some(e) = &d.error {
+                    ui.colored_label(BAD, e);
+                }
+                ui.add_space(8.0);
+                ui.label(small_dim("Next: run `gpg --import` on that file, then `gpg --card-status`. The gpg help section lists the rest."));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.add(primary_button("Save to a file...")).clicked() {
+                        save = Some(res.armored.clone());
+                    }
+                    if ui.button("Copy").clicked() {
+                        copy = Some(res.armored.clone());
+                    }
+                    if ui.button("Done").clicked() {
+                        close = true;
+                    }
+                });
+                return;
+            }
+            let gen_mode = d.mode == KeyMode::Generate;
+            ui.label(
+                RichText::new(if gen_mode { "Make keys on the card" } else { "Export the public key" })
+                    .size(19.0)
+                    .strong(),
+            );
+            ui.add_space(4.0);
+            if gen_mode {
+                ui.label(small_dim("Creates a signing key, an encryption key and a login key (Ed25519 and Curve25519) inside the card. The private keys never leave it."));
+            } else {
+                ui.label(small_dim("Rebuilds the public key file from what is on the card. The card signs it, so it asks for your user PIN, and for a touch if you set a touch policy for signing."));
+            }
+            ui.add_space(8.0);
+            ui.label(dim("Name"));
+            ui.add(TextEdit::singleline(&mut d.name).hint_text("Your Name").desired_width(f32::INFINITY));
+            ui.label(dim("Email (optional)"));
+            ui.add(TextEdit::singleline(&mut d.email).hint_text("you@example.com").desired_width(f32::INFINITY));
+            if gen_mode {
+                ui.label(dim("Admin PIN"));
+                ui.add(
+                    TextEdit::singleline(&mut *d.admin)
+                        .id(Id::unique("pgpk_admin"))
+                        .password(true)
+                        .desired_width(f32::INFINITY),
+                );
+            }
+            ui.label(dim("User PIN"));
+            ui.add(
+                TextEdit::singleline(&mut *d.user)
+                    .id(Id::unique("pgpk_user"))
+                    .password(true)
+                    .desired_width(f32::INFINITY),
+            );
+            if gen_mode && d.has_keys {
+                ui.add_space(6.0);
+                ui.checkbox(&mut d.replace_ack, "This card already has keys. Replace them for good.");
+            }
+            if let Some(e) = &d.error {
+                ui.add_space(6.0);
+                ui.colored_label(BAD, e);
+            }
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                let ready = !d.name.trim().is_empty()
+                    && !d.user.is_empty()
+                    && (!gen_mode || !d.admin.is_empty())
+                    && (!gen_mode || !d.has_keys || d.replace_ack)
+                    && !busy;
+                let label = if gen_mode { "Make keys" } else { "Export" };
+                if ui.add_enabled(ready, primary_button(label)).clicked() {
+                    go = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    close = true;
+                }
+            });
+        });
+        if m.should_close() {
+            close = true;
+        }
+    }
+    if let Some(text) = copy {
+        ctx2.copy_text(text);
+        app.toast("Copied the public key", Tone::Good);
+    }
+    if let Some(text) = save {
+        match crate::filedlg::pick_save("public-key.asc") {
+            Ok(Some(path)) => match std::fs::write(&path, text) {
+                Ok(()) => {
+                    if let Some(d) = app.pgp_keys.as_mut() {
+                        d.saved = Some(format!("Saved to {}", path.display()));
+                        d.error = None;
+                    }
+                }
+                Err(e) => {
+                    if let Some(d) = app.pgp_keys.as_mut() {
+                        d.error = Some(format!("Could not save: {e}"));
+                    }
+                }
+            },
+            Ok(None) => {}
+            Err(e) => {
+                if let Some(d) = app.pgp_keys.as_mut() {
+                    d.error = Some(e);
+                }
+            }
+        }
+    }
+    if close {
+        if let Some(mut d) = app.pgp_keys.take() {
+            zeroize::Zeroize::zeroize(&mut d.admin);
+            zeroize::Zeroize::zeroize(&mut d.user);
+        }
+        clear_text_state(ctx, "pgpk_admin");
+        clear_text_state(ctx, "pgpk_user");
+    } else if go {
+        app.pgp_keys_submit();
     }
 }

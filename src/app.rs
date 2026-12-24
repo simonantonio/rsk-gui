@@ -223,6 +223,42 @@ impl ExportState {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum KeyMode {
+    Generate,
+    Export,
+}
+
+pub struct PgpKeyDialog {
+    pub mode: KeyMode,
+    pub name: String,
+    pub email: String,
+    pub admin: Zeroizing<String>,
+    pub user: Zeroizing<String>,
+    pub replace_ack: bool,
+    pub has_keys: bool,
+    pub error: Option<String>,
+    pub result: Option<crate::pgpgen::MadeKeys>,
+    pub saved: Option<String>,
+}
+
+impl PgpKeyDialog {
+    pub fn new(mode: KeyMode, has_keys: bool) -> Self {
+        PgpKeyDialog {
+            mode,
+            name: String::new(),
+            email: String::new(),
+            admin: Zeroizing::new(String::new()),
+            user: Zeroizing::new(String::new()),
+            replace_ack: false,
+            has_keys,
+            error: None,
+            result: None,
+            saved: None,
+        }
+    }
+}
+
 pub struct PgpDialog {
     pub loaded: Option<crate::pgpcard::PgpSettings>,
     pub touch: [u8; 3],
@@ -348,6 +384,7 @@ pub struct App {
     pub confirm: Option<Confirm>,
     pub cred: Option<CredForm>,
     pub pgp: Option<PgpDialog>,
+    pub pgp_keys: Option<PgpKeyDialog>,
     pub passkeys: PasskeyView,
     pub oath: OathView,
     pub audit: AuditView,
@@ -399,6 +436,7 @@ impl App {
             confirm: None,
             cred: None,
             pgp: None,
+            pgp_keys: None,
             passkeys: PasskeyView::default(),
             oath: OathView::default(),
             audit: AuditView::default(),
@@ -448,6 +486,27 @@ impl App {
         });
         let _ = self.tx.send(Request { id, cmd });
         id
+    }
+
+    pub fn pgp_keys_submit(&mut self) {
+        let Some(d) = self.pgp_keys.as_mut() else { return };
+        d.error = None;
+        let (name, email, user) = (d.name.clone(), d.email.clone(), d.user.clone());
+        let cmd = match d.mode {
+            KeyMode::Generate => Cmd::PgpGenerate {
+                name,
+                email,
+                admin: d.admin.clone(),
+                user,
+                replace: d.replace_ack,
+            },
+            KeyMode::Export => Cmd::PgpExport { name, email, user },
+        };
+        let label = match d.mode {
+            KeyMode::Generate => "Making keys on the card",
+            KeyMode::Export => "Rebuilding the public key",
+        };
+        self.send(cmd, label);
     }
 
     pub fn pgp_open(&mut self) {
@@ -920,6 +979,20 @@ impl App {
                         Err(e) => d.error = Some(e.msg),
                     }
                 }
+            }
+            Outcome::PgpKeys(result) => {
+                if let Some(d) = self.pgp_keys.as_mut() {
+                    d.admin.zeroize();
+                    d.user.zeroize();
+                    match result {
+                        Ok(m) => {
+                            d.result = Some(m);
+                            d.error = None;
+                        }
+                        Err(e) => d.error = Some(e.msg),
+                    }
+                }
+                self.refresh_snapshot();
             }
             Outcome::PgpWritten(result) => {
                 if let Some(d) = self.pgp.as_mut() {
