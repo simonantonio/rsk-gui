@@ -1,0 +1,293 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Simon Antonio
+
+
+use eframe::egui::{self, Frame, Id, Key, Margin, Modal, ProgressBar, RichText, Stroke, TextEdit};
+
+use super::theme::*;
+use super::widgets::*;
+use crate::app::App;
+use crate::pin::validate_pin_text;
+use crate::worker::{Scope, TOUCH_WINDOW};
+
+fn modal_frame() -> Frame {
+    Frame::new()
+        .fill(CARD)
+        .stroke(Stroke::new(1.0, STROKE))
+        .corner_radius(14)
+        .inner_margin(Margin::same(22))
+        .shadow(egui::epaint::Shadow {
+            offset: [0, 8],
+            blur: 28,
+            spread: 0,
+            color: egui::Color32::from_black_alpha(140),
+        })
+}
+
+pub fn show_all(app: &mut App, ctx: &egui::Context) {
+    if app.confirm.is_some() {
+        confirm(app, ctx);
+    } else if app.unlock.is_some() {
+        unlock(app, ctx);
+    } else if app.oath.add.is_some() {
+        super::oath::add_dialog(app, ctx);
+    }
+    if app.touch.is_some() {
+        touch(app, ctx);
+    }
+}
+
+fn confirm(app: &mut App, ctx: &egui::Context) {
+    let mut accept = false;
+    let mut cancel = false;
+    {
+        let Some(c) = app.confirm.as_ref() else { return };
+        let busy = app.busy();
+        let m = Modal::new(Id::unique("confirm")).frame(modal_frame()).show(ctx, |ui| {
+            ui.set_width(430.0);
+            ui.label(RichText::new(&c.title).size(19.0).strong());
+            ui.add_space(8.0);
+            for (k, v) in &c.lines {
+                kv_row(ui, k, |ui| {
+                    ui.label(RichText::new(v).strong());
+                });
+            }
+            if let Some(w) = &c.warning {
+                ui.add_space(8.0);
+                Frame::new()
+                    .fill(tone_bg(if c.danger { Tone::Bad } else { Tone::Warn }))
+                    .corner_radius(8)
+                    .inner_margin(Margin::same(10))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(
+                            RichText::new(w).color(if c.danger { BAD } else { WARN }),
+                        );
+                    });
+            }
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                let btn = if c.danger {
+                    danger_button(&c.confirm_label)
+                } else {
+                    primary_button(&c.confirm_label)
+                };
+                if ui.add_enabled(!busy, btn).clicked() {
+                    accept = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    cancel = true;
+                }
+            });
+        });
+        if m.should_close() {
+            cancel = true;
+        }
+    }
+    if cancel {
+        app.confirm = None;
+    } else if accept {
+        if let Some(mut c) = app.confirm.take()
+            && let Some(a) = c.action.take()
+        {
+            app.run_action(a);
+        }
+    }
+}
+
+fn unlock(app: &mut App, ctx: &egui::Context) {
+    let busy = app.busy();
+    let retries = app.retries.clone();
+    let wrong = app.wrong_this_plug;
+    let mut submit = false;
+    let mut cancel = false;
+    {
+        let Some(u) = app.unlock.as_mut() else { return };
+        let m = Modal::new(Id::unique("unlock")).frame(modal_frame()).show(ctx, |ui| {
+            ui.set_width(440.0);
+            ui.label(RichText::new("Unlock with your PIN").size(19.0).strong());
+            ui.add_space(4.0);
+            ui.label(dim(
+                "The PIN is only used to get a short-lived session from the key. It is never stored or logged, and the session locks after 2 idle minutes.",
+            ));
+            ui.add_space(10.0);
+            ui.label(RichText::new("Allow this session to").strong());
+            ui.radio_value(&mut u.scope, Scope::Passkeys, "Manage passkeys (list and delete)");
+            ui.radio_value(
+                &mut u.scope,
+                Scope::Audit,
+                "Read the audit log and verify the key's identity",
+            );
+            ui.label(small_dim(
+                "The key keeps one PIN session at a time: choosing another permission later replaces this one.",
+            ));
+            ui.add_space(10.0);
+
+            let mut can_try = false;
+            let mut needs_ack = false;
+            match &retries {
+                None => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(dim("Checking how many PIN attempts are left..."));
+                    });
+                }
+                Some(Err(e)) => {
+                    ui.colored_label(BAD, format!("Could not read the PIN attempt counter: {e}"));
+                }
+                Some(Ok(r)) if r.needs_replug => {
+                    Frame::new()
+                        .fill(tone_bg(Tone::Bad))
+                        .corner_radius(8)
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.colored_label(
+                                BAD,
+                                "Too many wrong PINs since the key was plugged in. Unplug it, plug it back in, then try again.",
+                            );
+                        });
+                }
+                Some(Ok(r)) if r.left == 0 => {
+                    ui.colored_label(BAD, "The PIN is blocked: no attempts are left.");
+                }
+                Some(Ok(r)) => {
+                    can_try = true;
+                    ui.horizontal(|ui| {
+                        let tone = match r.left {
+                            0..=1 => Tone::Bad,
+                            2..=3 => Tone::Warn,
+                            _ => Tone::Good,
+                        };
+                        chip(
+                            ui,
+                            &format!("{} PIN attempt{} left", r.left, if r.left == 1 { "" } else { "s" }),
+                            tone,
+                        );
+                        if wrong > 0 {
+                            chip(
+                                ui,
+                                &format!("{wrong} wrong since plug-in (3 in a row needs a replug)"),
+                                Tone::Warn,
+                            );
+                        }
+                    });
+                    if r.left <= 3 {
+                        needs_ack = true;
+                        ui.add_space(4.0);
+                        ui.colored_label(
+                            if r.left <= 1 { BAD } else { WARN },
+                            if r.left <= 1 {
+                                "This is the last attempt. A wrong PIN will block the PIN for good."
+                            } else {
+                                "Few attempts left. Check the PIN carefully; this app never retries on its own."
+                            },
+                        );
+                        ui.checkbox(&mut u.ack, "I have double-checked my PIN");
+                    }
+                }
+            }
+
+            if let Some(e) = &u.error {
+                ui.add_space(6.0);
+                ui.colored_label(BAD, e);
+            }
+            ui.add_space(8.0);
+            let field_id = Id::unique("pin_field");
+            let resp = ui.add_enabled(
+                can_try && !busy,
+                TextEdit::singleline(&mut *u.pin)
+                    .password(true)
+                    .id(field_id)
+                    .hint_text("FIDO PIN")
+                    .desired_width(f32::INFINITY),
+            );
+            if can_try && !busy && !resp.has_focus() && u.pin.is_empty() && ui.memory(|m| m.focused().is_none()) {
+                resp.request_focus();
+            }
+            let valid = validate_pin_text(&u.pin).is_ok();
+            let ack_ok = !needs_ack || u.ack;
+            let ready = can_try && valid && ack_ok && !busy;
+            let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                if ui.add_enabled(ready, primary_button("Unlock")).clicked() || (enter && ready) {
+                    submit = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    cancel = true;
+                }
+                if busy {
+                    ui.spinner();
+                }
+            });
+        });
+        if m.should_close() {
+            cancel = true;
+        }
+    }
+    if cancel {
+        app.close_unlock(ctx);
+    } else if submit {
+        app.submit_unlock(ctx);
+    }
+}
+
+fn touch(app: &mut App, ctx: &egui::Context) {
+    let Some(t) = app.touch.as_ref() else { return };
+    let elapsed = t.since.elapsed();
+    let left = TOUCH_WINDOW.saturating_sub(elapsed);
+    let fraction = left.as_secs_f32() / TOUCH_WINDOW.as_secs_f32();
+    let cancellable = t.cancellable;
+    let label = t.label.clone();
+    let mut cancel = false;
+    let m = Modal::new(Id::unique("touch")).frame(modal_frame()).show(ctx, |ui| {
+        ui.set_width(380.0);
+        ui.vertical_centered(|ui| {
+            ui.label(RichText::new("Touch the key now").size(22.0).strong());
+            ui.add_space(4.0);
+            ui.label(dim(&format!(
+                "{label}. Press the BOOT button while the key's LED blinks."
+            )));
+            ui.add_space(14.0);
+            ui.label(
+                RichText::new(format!("{}", left.as_secs() + 1))
+                    .size(44.0)
+                    .strong()
+                    .color(if fraction < 0.25 { WARN } else { ACCENT }),
+            );
+            ui.label(dim("seconds left"));
+            ui.add_space(8.0);
+            ui.add(
+                ProgressBar::new(fraction)
+                    .desired_width(300.0)
+                    .fill(if fraction < 0.25 { WARN } else { ACCENT }),
+            );
+            ui.add_space(12.0);
+            if cancellable {
+                if ui.button("Cancel").clicked() {
+                    cancel = true;
+                }
+            } else {
+                ui.label(small_dim(
+                    "A smart-card touch cannot be aborted from here. The key gives up by itself after 30 seconds.",
+                ));
+                if ui.button("Hide").clicked() {
+                    cancel = true;
+                }
+            }
+        });
+    });
+    if m.should_close() && cancellable {
+        cancel = true;
+    }
+    if cancel {
+        app.cancel_touch();
+    }
+    ctx.request_repaint_after(std::time::Duration::from_millis(100));
+}
+
+pub fn clear_text_state(ctx: &egui::Context, id: &str) {
+    ctx.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(Id::unique(id)));
+}
+

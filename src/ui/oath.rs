@@ -1,0 +1,462 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Simon Antonio
+
+use eframe::egui::{self, Frame, Id, Margin, Modal, RichText, Stroke, TextEdit};
+
+use super::theme::*;
+use super::widgets::*;
+use crate::app::{Action, AddForm, AddMode, App, Confirm};
+use crate::oath::{self, Algo, Kind, Slot};
+use crate::otpauth::{self, Draft};
+use crate::worker::{OathRow, now_unix};
+
+fn matches(r: &OathRow, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    r.account.full_name().to_lowercase().contains(&needle.to_lowercase())
+}
+
+pub fn show(app: &mut App, ui: &mut egui::Ui) {
+    page_title(
+        ui,
+        "Authenticator codes",
+        "One-time codes (TOTP and HOTP) computed on the key. The secrets never leave it.",
+    );
+    if let Some(e) = app.oath.error.clone() {
+        card(ui, |ui| {
+            ui.colored_label(BAD, &e);
+            if ui.button("Try again").clicked() {
+                app.load_oath();
+            }
+        });
+        return;
+    }
+    let Some(data) = app.oath.data.clone() else {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(dim("Reading accounts..."));
+        });
+        return;
+    };
+    if data.locked {
+        card(ui, |ui| {
+            ui.label(RichText::new("The OATH applet has an access code").size(17.0).strong());
+            ui.label(dim(
+                "An access code protects the account list, so the key will not show or compute anything until it is given. This app does not handle access codes. Use ykman oath access to change or remove it, then press F5.",
+            ));
+        });
+        return;
+    }
+    let ctx = ui.ctx().clone();
+    card(ui, |ui| {
+        ui.horizontal(|ui| {
+            chip(
+                ui,
+                &format!("{} account{}", data.rows.len(), if data.rows.len() == 1 { "" } else { "s" }),
+                Tone::Info,
+            );
+            let r = ui.add(
+                TextEdit::singleline(&mut app.oath.filter)
+                    .hint_text("Filter accounts (Ctrl+F)")
+                    .desired_width(220.0),
+            );
+            if app.focus_search {
+                r.request_focus();
+                app.focus_search = false;
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add_enabled(!app.busy(), primary_button("Add account"))
+                    .clicked()
+                {
+                    app.oath.add = Some(AddForm::new());
+                }
+            });
+        });
+    });
+    ui.add_space(8.0);
+    let mut rows: Vec<&OathRow> = data
+        .rows
+        .iter()
+        .filter(|r| matches(r, &app.oath.filter))
+        .collect();
+    rows.sort_by_key(|r| r.account.full_name().to_lowercase());
+    if rows.is_empty() {
+        card(ui, |ui| {
+            ui.label(dim(if data.rows.is_empty() {
+                "No accounts yet. Add one with an otpauth:// link or a secret."
+            } else {
+                "Nothing matches that filter."
+            }));
+        });
+        return;
+    }
+    let now = now_unix();
+    let mut generate: Option<(Vec<u8>, Kind, u32, bool, String)> = None;
+    let mut delete: Option<(Vec<u8>, String)> = None;
+    let mut copy: Option<(String, String)> = None;
+    for r in rows {
+        let a = &r.account;
+        Frame::new()
+            .fill(CARD)
+            .stroke(Stroke::new(1.0, STROKE))
+            .corner_radius(12)
+            .inner_margin(Margin::symmetric(14, 10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let title = a.issuer.clone().unwrap_or_else(|| a.label.clone());
+                    avatar(ui, &title, seed_of(&a.full_name()));
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(&title).strong().size(15.5));
+                        if a.issuer.is_some() {
+                            ui.label(small_dim(&a.label));
+                        }
+                        ui.horizontal_wrapped(|ui| {
+                            if a.kind == Kind::Hotp {
+                                chip(ui, "HOTP", Tone::Info);
+                            } else if a.period != 30 {
+                                chip(ui, &format!("{} s", a.period), Tone::Muted);
+                            }
+                            if a.algo != Algo::Sha1 {
+                                chip(ui, a.algo.label(), Tone::Muted);
+                            }
+                            if a.touch {
+                                chip(ui, "touch required", Tone::Warn);
+                            }
+                        });
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.menu_button("...", |ui| {
+                            if ui.button("Delete account...").clicked() {
+                                delete = Some((a.raw_name.clone(), a.display()));
+                                ui.close();
+                            }
+                        });
+                        let revealed = app.oath.revealed.get(&a.raw_name);
+                        match (r.slot, revealed) {
+                            (_, Some(rv)) => {
+                                code_cell(ui, &rv.text, a, rv.valid_until, now, &mut copy);
+                            }
+                            (Slot::Code { digits, truncated }, None) => {
+                                let text = oath::render_code(truncated, digits);
+                                let until = {
+                                    let p = u64::from(a.period.max(1));
+                                    Some((data.at_unix / p + 1) * p)
+                                };
+                                code_cell(ui, &text, a, until, now, &mut copy);
+                            }
+                            (Slot::NeedsTouch { .. }, None) => {
+                                if ui
+                                    .add_enabled(!app.busy(), egui::Button::new("Touch to reveal"))
+                                    .clicked()
+                                {
+                                    generate = Some((
+                                        a.raw_name.clone(),
+                                        a.kind,
+                                        a.period,
+                                        true,
+                                        a.display(),
+                                    ));
+                                }
+                            }
+                            (Slot::NeedsClick { .. }, None) => {
+                                if ui
+                                    .add_enabled(!app.busy(), egui::Button::new("Generate"))
+                                    .clicked()
+                                {
+                                    generate = Some((
+                                        a.raw_name.clone(),
+                                        a.kind,
+                                        a.period,
+                                        a.touch,
+                                        a.display(),
+                                    ));
+                                }
+                            }
+                            (Slot::Unavailable, None) => {
+                                chip(ui, "no code", Tone::Muted);
+                            }
+                        }
+                    });
+                });
+            });
+        ui.add_space(6.0);
+    }
+    if let Some((text, name)) = copy {
+        app.copy(&ctx, &text, &format!("Code for {name}"));
+    }
+    if let Some((raw_name, kind, period, touch, display)) = generate {
+        if kind == Kind::Hotp {
+            app.ask(Confirm {
+                title: "Generate a counter-based code?".into(),
+                lines: vec![("Account".into(), display)],
+                warning: Some(
+                    "A counter-based (HOTP) code moves the counter on the key forward by one each time. If you do not use this code, the key and the website can fall out of step."
+                        .into(),
+                ),
+                confirm_label: "Generate code".into(),
+                danger: false,
+                action: Some(Action::OathGenerate {
+                    raw_name,
+                    kind,
+                    period,
+                    touch,
+                }),
+            });
+        } else {
+            app.run_action(Action::OathGenerate {
+                raw_name,
+                kind,
+                period,
+                touch,
+            });
+        }
+    }
+    if let Some((raw_name, display)) = delete {
+        app.ask(Confirm {
+            title: "Delete this account?".into(),
+            lines: vec![("Account".into(), display.clone())],
+            warning: Some(
+                "The secret is erased from the key and cannot be read back. Make sure you can still sign in to that service some other way, or you will be locked out."
+                    .into(),
+            ),
+            confirm_label: "Delete account".into(),
+            danger: true,
+            action: Some(Action::OathDelete {
+                raw_name,
+                summary: display,
+            }),
+        });
+    }
+}
+
+fn code_cell(
+    ui: &mut egui::Ui,
+    text: &str,
+    a: &oath::Account,
+    valid_until: Option<u64>,
+    now: u64,
+    copy: &mut Option<(String, String)>,
+) {
+    if ui.button("Copy").clicked() {
+        *copy = Some((text.to_string(), a.display()));
+    }
+    let expired = valid_until.is_some_and(|v| now >= v);
+    let color = if expired { DIM } else { TEXT };
+    ui.label(
+        RichText::new(group_digits(text))
+            .monospace()
+            .size(24.0)
+            .strong()
+            .color(color),
+    );
+    if let Some(v) = valid_until
+        && a.kind == Kind::Totp
+    {
+        let left = v.saturating_sub(now);
+        let period = u64::from(a.period.max(1));
+        let tone = if left <= 5 { Tone::Warn } else { Tone::Info };
+        ring(ui, left as f32 / period as f32, &left.to_string(), tone);
+    }
+}
+
+pub fn build_draft(f: &AddForm) -> Result<Draft, String> {
+    match f.mode {
+        AddMode::Uri => {
+            let mut d = otpauth::parse_uri(&f.uri)?;
+            d.touch = f.touch;
+            Ok(d)
+        }
+        AddMode::Manual => {
+            let mut d = Draft::blank();
+            d.kind = f.kind;
+            d.issuer = f.issuer.trim().to_string();
+            d.name = f.name.trim().to_string();
+            d.secret = otpauth::decode_base32(&f.secret)?;
+            d.algo = f.algo;
+            d.digits = f.digits;
+            d.period = f.period.max(1);
+            d.counter = f.counter;
+            d.touch = f.touch;
+            Ok(d)
+        }
+    }
+}
+
+pub fn add_dialog(app: &mut App, ctx: &egui::Context) {
+    let busy = app.busy();
+    let existing: Vec<Vec<u8>> = app
+        .oath
+        .data
+        .as_ref()
+        .map(|d| d.rows.iter().map(|r| r.account.raw_name.clone()).collect())
+        .unwrap_or_default();
+    let count = existing.len();
+    let mut review: Option<Draft> = None;
+    let mut cancel = false;
+    {
+        let Some(f) = app.oath.add.as_mut() else { return };
+        let m = Modal::new(Id::unique("oath_add"))
+            .frame(
+                Frame::new()
+                    .fill(CARD)
+                    .stroke(Stroke::new(1.0, STROKE))
+                    .corner_radius(14)
+                    .inner_margin(Margin::same(22)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(460.0);
+                ui.label(RichText::new("Add an account").size(19.0).strong());
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut f.mode, AddMode::Uri, "Paste an otpauth:// link");
+                    ui.selectable_value(&mut f.mode, AddMode::Manual, "Enter details");
+                });
+                ui.add_space(6.0);
+                match f.mode {
+                    AddMode::Uri => {
+                        ui.label(dim(
+                            "Paste the link the site gives you (the text behind the QR code).",
+                        ));
+                        ui.add(
+                            TextEdit::singleline(&mut *f.uri)
+                                .id(Id::unique("oath_uri"))
+                                .password(!f.show_secret)
+                                .hint_text("otpauth://totp/Issuer:name?secret=...")
+                                .desired_width(f32::INFINITY),
+                        );
+                    }
+                    AddMode::Manual => {
+                        egui::Grid::new("add_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                            ui.label(dim("Issuer"));
+                            ui.add(TextEdit::singleline(&mut f.issuer).hint_text("GitHub").desired_width(280.0));
+                            ui.end_row();
+                            ui.label(dim("Account name"));
+                            ui.add(TextEdit::singleline(&mut f.name).hint_text("me@example.com").desired_width(280.0));
+                            ui.end_row();
+                            ui.label(dim("Secret (base32)"));
+                            ui.add(
+                                TextEdit::singleline(&mut *f.secret)
+                                    .id(Id::unique("oath_secret"))
+                                    .password(!f.show_secret)
+                                    .hint_text("JBSWY3DPEHPK3PXP")
+                                    .desired_width(280.0),
+                            );
+                            ui.end_row();
+                            ui.label(dim("Type"));
+                            ui.horizontal(|ui| {
+                                ui.selectable_value(&mut f.kind, Kind::Totp, "Time-based (TOTP)");
+                                ui.selectable_value(&mut f.kind, Kind::Hotp, "Counter-based (HOTP)");
+                            });
+                            ui.end_row();
+                            ui.label(dim("Algorithm"));
+                            egui::ComboBox::from_id_salt("algo")
+                                .selected_text(f.algo.label())
+                                .show_ui(ui, |ui| {
+                                    for a in [Algo::Sha1, Algo::Sha256, Algo::Sha512] {
+                                        ui.selectable_value(&mut f.algo, a, a.label());
+                                    }
+                                });
+                            ui.end_row();
+                            ui.label(dim("Digits"));
+                            egui::ComboBox::from_id_salt("digits")
+                                .selected_text(f.digits.to_string())
+                                .show_ui(ui, |ui| {
+                                    for d in [6u8, 7, 8] {
+                                        ui.selectable_value(&mut f.digits, d, d.to_string());
+                                    }
+                                });
+                            ui.end_row();
+                            if f.kind == Kind::Totp {
+                                ui.label(dim("Period (seconds)"));
+                                ui.add(egui::DragValue::new(&mut f.period).range(1..=3600));
+                            } else {
+                                ui.label(dim("Starting counter"));
+                                ui.add(egui::DragValue::new(&mut f.counter).range(0..=u32::MAX));
+                            }
+                            ui.end_row();
+                        });
+                    }
+                }
+                ui.add_space(6.0);
+                ui.checkbox(&mut f.touch, "Require a touch every time the code is shown");
+                ui.checkbox(&mut f.show_secret, "Show the secret while typing");
+                if let Some(e) = &f.error {
+                    ui.add_space(4.0);
+                    ui.colored_label(BAD, e);
+                }
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(!busy, primary_button("Review...")).clicked() {
+                        match build_draft(f) {
+                            Ok(d) => match oath::validate_draft(&d) {
+                                Ok(_) => {
+                                    f.error = None;
+                                    review = Some(d);
+                                }
+                                Err(e) => f.error = Some(e),
+                            },
+                            Err(e) => f.error = Some(e),
+                        }
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if m.should_close() {
+            cancel = true;
+        }
+    }
+    if cancel {
+        if let Some(mut f) = app.oath.add.take() {
+            f.scrub();
+        }
+        super::dialogs::clear_text_state(ctx, "oath_uri");
+        super::dialogs::clear_text_state(ctx, "oath_secret");
+    } else if let Some(d) = review {
+        let name = oath::validate_draft(&d).unwrap_or_default();
+        let replaces = existing.iter().any(|n| n.as_slice() == name.as_bytes());
+        let full = !replaces && count >= 255;
+        let mut lines = vec![
+            ("Name".into(), name),
+            (
+                "Type".into(),
+                match d.kind {
+                    Kind::Totp => format!("time-based, {} s", d.period),
+                    Kind::Hotp => format!("counter-based, starting at {}", d.counter),
+                },
+            ),
+            ("Algorithm".into(), d.algo.label().into()),
+            ("Digits".into(), d.digits.to_string()),
+        ];
+        lines.push((
+            "Touch".into(),
+            if d.touch { "required each time".into() } else { "not required".into() },
+        ));
+        if full {
+            if let Some(f) = app.oath.add.as_mut() {
+                f.error = Some("The key already holds 255 accounts. Delete one first.".into());
+            }
+            return;
+        }
+        app.ask(Confirm {
+            title: if replaces {
+                "Replace this account?".into()
+            } else {
+                "Store this account on the key?".into()
+            },
+            lines,
+            warning: Some(if replaces {
+                "An account with this exact name already exists. Saving overwrites its secret. The key cannot read secrets back, so keep your own copy of the otpauth link.".into()
+            } else {
+                "The secret is stored on the key and can never be read back out. Keep your own copy of the otpauth link or QR code somewhere safe.".into()
+            }),
+            confirm_label: if replaces { "Replace account".into() } else { "Store account".into() },
+            danger: replaces,
+            action: Some(Action::OathPut(Box::new(d))),
+        });
+    }
+}

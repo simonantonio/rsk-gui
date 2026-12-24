@@ -1,0 +1,30 @@
+[package]
+name = "rsk-gui"
+version = "0.1.0"
+license = "AGPL-3.0-only"
+edition = "2024"
+description = "egui desktop manager for an RS-Key"
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "persistence"] }
+pcsc = "2"
+hidapi = "2"
+ciborium = "0.2"
+p256 = { version = "0.14", default-features = false, features = ["ecdh", "ecdsa", "getrandom", "precomputed-tables", "std"] }
+sha2 = "0.10"
+hkdf = "0.12"
+hmac = "0.12"
+aes = "0.8"
+cbc = "0.1"
+cipher = { version = "0.4", features = ["block-padding"] }
+chacha20poly1305 = "0.10"
+bip39 = { version = "2", features = ["zeroize"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+zeroize = "1"
+rsk-slip39 = { git = "https://github.com/TheMaxMur/RS-Key", tag = "v0.5.0" }
+
+[workspace]
+
+[patch.crates-io]
+crypto-bigint = { git = "https://github.com/TheMaxMur/RS-Key", tag = "v0.5.0" }
+p256 = { git = "https://github.com/TheMaxMur/RS-Key", tag = "v0.5.0" }
