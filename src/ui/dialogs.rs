@@ -27,6 +27,8 @@ fn modal_frame() -> Frame {
 pub fn show_all(app: &mut App, ctx: &egui::Context) {
     if app.confirm.is_some() {
         confirm(app, ctx);
+    } else if app.cred.is_some() {
+        cred(app, ctx);
     } else if app.unlock.is_some() {
         unlock(app, ctx);
     } else if app.oath.export.is_some() {
@@ -295,3 +297,73 @@ pub fn clear_text_state(ctx: &egui::Context, id: &str) {
     ctx.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(Id::unique(id)));
 }
 
+
+fn cred(app: &mut App, ctx: &egui::Context) {
+    let busy = app.busy();
+    let mut submit = false;
+    let mut cancel = false;
+    {
+        let Some(f) = app.cred.as_mut() else { return };
+        let kind = f.kind;
+        let m = Modal::new(Id::unique("cred")).frame(modal_frame()).show(ctx, |ui| {
+            ui.set_width(430.0);
+            ui.label(RichText::new(kind.title()).size(19.0).strong());
+            ui.add_space(4.0);
+            ui.label(small_dim(kind.rules()));
+            ui.add_space(8.0);
+            ui.label(dim(kind.current_label()));
+            ui.add(
+                TextEdit::singleline(&mut *f.current)
+                    .id(Id::unique("cred_current"))
+                    .password(true)
+                    .desired_width(f32::INFINITY),
+            );
+            ui.add_space(4.0);
+            ui.label(dim(kind.new_label()));
+            ui.add(
+                TextEdit::singleline(&mut *f.new)
+                    .id(Id::unique("cred_new"))
+                    .password(true)
+                    .desired_width(f32::INFINITY),
+            );
+            ui.add_space(4.0);
+            ui.label(dim("Type the new one again"));
+            let r = ui.add(
+                TextEdit::singleline(&mut *f.confirm)
+                    .id(Id::unique("cred_confirm"))
+                    .password(true)
+                    .desired_width(f32::INFINITY),
+            );
+            if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !busy {
+                submit = true;
+            }
+            if let Some(e) = &f.error {
+                ui.add_space(6.0);
+                ui.colored_label(BAD, e);
+            }
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                let ready = !f.current.is_empty() && !f.new.is_empty();
+                if ui.add_enabled(!busy && ready, primary_button("Change")).clicked() {
+                    submit = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    cancel = true;
+                }
+            });
+        });
+        if m.should_close() {
+            cancel = true;
+        }
+    }
+    if cancel {
+        if let Some(mut f) = app.cred.take() {
+            f.scrub();
+        }
+        clear_text_state(ctx, "cred_current");
+        clear_text_state(ctx, "cred_new");
+        clear_text_state(ctx, "cred_confirm");
+    } else if submit {
+        app.cred_submit();
+    }
+}

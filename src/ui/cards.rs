@@ -5,7 +5,8 @@ use eframe::egui::{self, RichText};
 
 use super::theme::*;
 use super::widgets::*;
-use crate::app::App;
+use crate::app::{App, CredForm};
+use crate::cardpin::CredKind;
 use crate::model::Link;
 
 fn command(app: &mut App, ui: &mut egui::Ui, cmd: &str) {
@@ -71,6 +72,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             });
         }
         ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            cred_button(app, ui, up, CredKind::PivPin, "Change PIN");
+            cred_button(app, ui, up, CredKind::PivPuk, "Change PUK");
+            cred_button(app, ui, up, CredKind::PivUnblock, "Unblock PIN");
+        });
+        ui.add_space(4.0);
+        ui.label(small_dim(
+            "The PIV PIN is its own thing: it is not your FIDO PIN or your OpenPGP PINs. The PUK is the spare key that unblocks a locked PIN, and it starts out as a public default too, so change both.",
+        ));
+        ui.add_space(6.0);
         ui.label(small_dim("See certificates and slots:"));
         command(app, ui, "ykman piv info");
     });
@@ -107,18 +118,30 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             kv_text(ui, "Keys loaded", &format!("{} of 3", p.keys_present));
         }
         ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            cred_button(app, ui, up, CredKind::PgpUser, "Change user PIN");
+            cred_button(app, ui, up, CredKind::PgpAdmin, "Change admin PIN");
+            cred_button(app, ui, up, CredKind::PgpSetResetCode, "Set reset code");
+            cred_button(app, ui, up, CredKind::PgpUnblockWithAdmin, "Unblock with admin PIN");
+            cred_button(app, ui, up, CredKind::PgpUnblockWithResetCode, "Unblock with reset code");
+        });
+        ui.add_space(4.0);
+        ui.label(small_dim(
+            "A reset code of 0 tries just means none is set yet. It is optional: the admin PIN can unblock the user PIN too.",
+        ));
+        ui.add_space(6.0);
         ui.label(small_dim("See the card from gpg:"));
         command(app, ui, "gpg --card-status");
     });
     ui.add_space(6.0);
+    gpg_guide(app, ui);
+    ui.add_space(6.0);
     planned_card(
         ui,
-        "OpenPGP management",
-        "Talks to the card directly, so it won't fight gpg's scdaemon for the reader.",
+        "More OpenPGP in the app",
+        "Needs the app to speak the card protocol itself. Until then the gpg help above covers each of these.",
         &[
             ("Generate keys", "On-card generation of the signing, encryption and authentication keys"),
-            ("Change PINs", "User PIN and admin PIN"),
-            ("Set reset code", "A fresh card has none, so the reset code shows 0 tries"),
             ("Touch policy", "Require BOOT per signature, decryption or authentication"),
             ("Export public key", "Save the public half as a file to share or back up"),
             ("Public key URL", "Store where your public key lives, so a new machine can fetch it"),
@@ -145,5 +168,67 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             ("Challenge-response", "HMAC-SHA1 for tools like KeePassXC and LUKS"),
             ("Delete a slot", "Clear slot 1 or 2"),
         ],
+    );
+}
+
+fn cred_button(app: &mut App, ui: &mut egui::Ui, up: bool, kind: CredKind, label: &str) {
+    if ui
+        .add_enabled(up && !app.busy(), egui::Button::new(label))
+        .clicked()
+    {
+        app.cred = Some(CredForm::new(kind));
+    }
+}
+
+fn step(ui: &mut egui::Ui, text: &str) {
+    ui.label(small_dim(text));
+}
+
+fn gpg_guide(app: &mut App, ui: &mut egui::Ui) {
+    card_titled(
+        ui,
+        "gpg help",
+        Some("Plain-English steps for using this key with gpg. Click Copy, then paste into a terminal."),
+        |ui| {
+            egui::CollapsingHeader::new("What lives where").show(ui, |ui| {
+                step(ui, "The card holds your private keys and never lets them out. gpg keeps the public half in a keyring on your computer. You only need to publish the public half if other people have to check your signatures or encrypt to you.");
+                step(ui, "You will see three PINs: the user PIN (signing, decrypting, logging in), the admin PIN (changing settings, making keys) and an optional reset code.");
+            });
+            egui::CollapsingHeader::new("1. Check gpg can see the card").show(ui, |ui| {
+                command(app, ui, "gpg --card-status");
+                step(ui, "If it says no card was found, run this and try again:");
+                command(app, ui, "gpgconf --kill scdaemon");
+                step(ui, "If ykman or this app stops working after gpg runs, gpg is holding the reader. The RS-Key linux guide has the one-line scdaemon setting that fixes it.");
+            });
+            egui::CollapsingHeader::new("2. Make your keys on the card").show(ui, |ui| {
+                step(ui, "Change the admin PIN first (button above). Then:");
+                command(app, ui, "gpg --card-edit");
+                step(ui, "At the gpg/card> prompt type these one at a time:");
+                command(app, ui, "admin");
+                command(app, ui, "generate");
+                step(ui, "Say No when it offers an off-card backup of the encryption key, unless you want a copy outside the key. Then give your name and email. RSA keys take a while to generate on the card; that is normal.");
+            });
+            egui::CollapsingHeader::new("3. Share or back up the public key").show(ui, |ui| {
+                step(ui, "Replace YOU@EXAMPLE.COM with the email you used:");
+                command(app, ui, "gpg --armor --export YOU@EXAMPLE.COM > public-key.asc");
+                step(ui, "Keep that file somewhere safe: without the public half, gpg on a new computer can't use the card. Uploading it to a keyserver is optional and only for other people's benefit.");
+            });
+            egui::CollapsingHeader::new("4. Use the key on a new computer").show(ui, |ui| {
+                step(ui, "Import the public key file, then tell gpg about the card:");
+                command(app, ui, "gpg --import public-key.asc");
+                command(app, ui, "gpg --card-status");
+                step(ui, "Or store a web address for the public key on the card once (gpg --card-edit, admin, url), and on any new computer run gpg --card-edit then fetch.");
+            });
+            egui::CollapsingHeader::new("5. Sign git commits").show(ui, |ui| {
+                step(ui, "Find your key id with gpg --list-secret-keys --keyid-format long, then:");
+                command(app, ui, "git config --global user.signingkey YOUR_KEY_ID");
+                command(app, ui, "git config --global commit.gpgsign true");
+                step(ui, "Every commit then asks for the user PIN and, if you set a touch policy, a press of the button.");
+            });
+            egui::CollapsingHeader::new("6. Log in over SSH with it").show(ui, |ui| {
+                command(app, ui, "gpg --export-ssh-key YOU@EXAMPLE.COM");
+                step(ui, "Put that line in ~/.ssh/authorized_keys on the server. The RS-Key ssh guide covers pointing ssh at gpg-agent.");
+            });
+        },
     );
 }

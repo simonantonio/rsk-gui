@@ -10,6 +10,7 @@ mod device;
 
 mod app;
 mod audit;
+mod cardpin;
 mod cbor;
 mod ccid;
 mod credman;

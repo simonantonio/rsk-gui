@@ -391,6 +391,34 @@ fn passkeys_audit_and_oath_against_the_emulator() {
     let back = crate::migration::parse_links(&links.iter().map(|l| l.as_str()).collect::<Vec<_>>().join(" ")).unwrap();
     assert_eq!(back.len(), 5);
 
+    let mut cred = |rig: &mut Rig, kind: crate::cardpin::CredKind, cur: &str, new: &str| -> Result<(), String> {
+        let Outcome::CredChanged { result, .. } = rig.call(Cmd::CredChange {
+            kind,
+            current: zeroize::Zeroizing::new(cur.into()),
+            new: zeroize::Zeroizing::new(new.into()),
+        }) else { panic!("cred") };
+        result.map_err(|e| e.msg)
+    };
+    use crate::cardpin::CredKind as K;
+    cred(&mut rig, K::PivPin, "123456", "654321").unwrap();
+    let e = cred(&mut rig, K::PivPin, "123456", "111111").unwrap_err();
+    assert!(e.contains("2 tries left"), "{e}");
+    cred(&mut rig, K::PivPin, "654321", "123456").unwrap();
+    cred(&mut rig, K::PivPuk, "12345678", "87654321").unwrap();
+    cred(&mut rig, K::PivUnblock, "87654321", "222222").unwrap();
+    cred(&mut rig, K::PivPin, "222222", "123456").unwrap();
+
+    cred(&mut rig, K::PgpUser, "123456", "abcdef12").unwrap();
+    let e = cred(&mut rig, K::PgpUser, "123456", "zzzzzz12").unwrap_err();
+    assert!(e.contains("tries left"), "{e}");
+    cred(&mut rig, K::PgpAdmin, "12345678", "adminpin99").unwrap();
+    let e = cred(&mut rig, K::PgpUnblockWithResetCode, "resetcode", "newpin12").unwrap_err();
+    assert!(e.contains("No reset code"), "{e}");
+    cred(&mut rig, K::PgpSetResetCode, "adminpin99", "resetcode1").unwrap();
+    cred(&mut rig, K::PgpUnblockWithResetCode, "resetcode1", "viarc1234").unwrap();
+    cred(&mut rig, K::PgpUnblockWithAdmin, "adminpin99", "viaadmin12").unwrap();
+    cred(&mut rig, K::PgpUser, "viaadmin12", "123456").unwrap();
+
     let Outcome::Led(r) = rig.call(Cmd::LedRead) else { panic!() };
     eprintln!("led read: {:?}", r.map(|c| c.steady).map_err(|e| e.msg));
 }

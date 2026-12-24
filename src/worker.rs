@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Simon Antonio
 
+use crate::cardpin::{self, CredKind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -128,6 +129,7 @@ pub enum Cmd {
     OathPutMany(Vec<Draft>),
     OathExport { pin: Zeroizing<String> },
     OathSetPin { pin: Zeroizing<String> },
+    CredChange { kind: CredKind, current: Zeroizing<String>, new: Zeroizing<String> },
     OathDelete { raw_name: Vec<u8>, summary: String },
     AuditRead,
     AuditVerify,
@@ -196,6 +198,7 @@ pub enum Outcome {
     OathImported(Vec<(String, Result<(), OpError>)>),
     OathExported(Result<ExportBundle, OpError>),
     OathPinSet(Result<(), OpError>),
+    CredChanged { kind: CredKind, result: Result<(), OpError> },
     OathDeleted { summary: String, result: Result<(), OpError> },
     Audit(Result<AuditLog, OpError>),
     Verify(Result<VerifyReport, OpError>),
@@ -476,6 +479,10 @@ impl Worker {
             Cmd::OathPut(d) => Outcome::OathAdded(self.oath_put(&d)),
             Cmd::OathPutMany(ds) => Outcome::OathImported(self.oath_put_many(&ds)),
             Cmd::OathExport { pin } => Outcome::OathExported(self.oath_export(id, &pin)),
+            Cmd::CredChange { kind, current, new } => Outcome::CredChanged {
+                kind,
+                result: self.cred_change(kind, &current, &new),
+            },
             Cmd::OathSetPin { pin } => Outcome::OathPinSet(self.oath_set_pin(id, &pin)),
             Cmd::OathDelete { raw_name, summary } => Outcome::OathDeleted {
                 summary,
@@ -707,6 +714,12 @@ impl Worker {
             }
         }
         out
+    }
+
+    fn cred_change(&mut self, kind: CredKind, current: &str, new: &str) -> Result<(), OpError> {
+        cardpin::check_new(kind, new).map_err(OpError::plain)?;
+        let mut card = self.open_card()?;
+        cardpin::change(card.as_mut(), kind, current, new).map_err(OpError::plain)
     }
 
     fn oath_set_pin(&mut self, id: u64, pin: &str) -> Result<(), OpError> {

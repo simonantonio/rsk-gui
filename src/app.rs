@@ -223,6 +223,32 @@ impl ExportState {
     }
 }
 
+pub struct CredForm {
+    pub kind: crate::cardpin::CredKind,
+    pub current: Zeroizing<String>,
+    pub new: Zeroizing<String>,
+    pub confirm: Zeroizing<String>,
+    pub error: Option<String>,
+}
+
+impl CredForm {
+    pub fn new(kind: crate::cardpin::CredKind) -> Self {
+        CredForm {
+            kind,
+            current: Zeroizing::new(String::new()),
+            new: Zeroizing::new(String::new()),
+            confirm: Zeroizing::new(String::new()),
+            error: None,
+        }
+    }
+
+    pub fn scrub(&mut self) {
+        self.current.zeroize();
+        self.new.zeroize();
+        self.confirm.zeroize();
+    }
+}
+
 pub struct ImportRow {
     pub draft: Draft,
     pub skip: Option<String>,
@@ -298,6 +324,7 @@ pub struct App {
     pub wrong_this_plug: u8,
     pub unlock: Option<UnlockDialog>,
     pub confirm: Option<Confirm>,
+    pub cred: Option<CredForm>,
     pub passkeys: PasskeyView,
     pub oath: OathView,
     pub audit: AuditView,
@@ -347,6 +374,7 @@ impl App {
             wrong_this_plug: 0,
             unlock: None,
             confirm: None,
+            cred: None,
             passkeys: PasskeyView::default(),
             oath: OathView::default(),
             audit: AuditView::default(),
@@ -396,6 +424,21 @@ impl App {
         });
         let _ = self.tx.send(Request { id, cmd });
         id
+    }
+
+    pub fn cred_submit(&mut self) {
+        let Some(f) = self.cred.as_mut() else { return };
+        f.error = None;
+        if *f.new != *f.confirm {
+            f.error = Some("The two new values don't match.".into());
+            return;
+        }
+        if let Err(e) = crate::cardpin::check_new(f.kind, &f.new) {
+            f.error = Some(e);
+            return;
+        }
+        let (kind, current, new) = (f.kind, f.current.clone(), f.new.clone());
+        self.send(Cmd::CredChange { kind, current, new }, "Changing the PIN");
     }
 
     pub fn export_start(&mut self) {
@@ -800,6 +843,22 @@ impl App {
                 }
                 self.fail(&e);
             }
+            Outcome::CredChanged { kind, result } => match result {
+                Ok(()) => {
+                    if let Some(mut f) = self.cred.take() {
+                        f.scrub();
+                    }
+                    self.toast(format!("{} done", kind.title()), Tone::Good);
+                    self.refresh_snapshot();
+                }
+                Err(e) => {
+                    if let Some(f) = self.cred.as_mut() {
+                        f.current.zeroize();
+                        f.error = Some(e.msg.clone());
+                    }
+                    self.refresh_snapshot();
+                }
+            },
             Outcome::OathExported(result) => match result {
                 Ok(bundle) => {
                     let mut notes: Vec<String> = bundle
