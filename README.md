@@ -12,14 +12,14 @@ It talks to the key directly over USB HID (FIDO) and PC/SC (the smart-card apple
 - Passkeys: unlock with your FIDO2 PIN, see which sites have a passkey, delete one.
 - Authenticator codes: list the OATH accounts on the key, show live TOTP codes with a countdown, generate HOTP codes, add an account from an `otpauth://` link or a base32 secret, import a whole Google Authenticator export (load a screenshot or photo of each QR code, or paste the `otpauth-migration://` text, then rename accounts and tick which to copy), export every account back out as Google Authenticator QR codes, delete one.
 - Audit log: read the key's journal, grouped by power cycle. Verify identity says so when the board has no OTP device key yet.
-- PIV and OpenPGP: status (PIN attempts left, keys loaded), change the PIV PIN and PUK, unblock the PIV PIN, change the OpenPGP user and admin PINs, set the reset code and unblock the user PIN. A built-in gpg help section lists the commands for making keys, backing up the public key and signing git commits. Making keys and touch policy still go through `gpg`.
+- PIV and OpenPGP: status (PIN attempts left, keys loaded), change the PIV PIN and PUK, unblock the PIV PIN, change the OpenPGP user and admin PINs, set the reset code and unblock the user PIN. A built-in gpg help section lists the commands for making keys, backing up the public key and signing git commits. You can also make the three keys on the card (Ed25519 signing and login, Curve25519 encryption), set the touch policy and public key address, and export the public key as an `.asc` file. The exported key is built from what the card holds and signed by the card, and `gpg` accepts it. RSA keys and importing an existing key still go through `gpg`.
 - LED: animated previews of what the key's light does in each state, and controls for effect, colour, brightness and speed.
 
 ![Authenticator details on the Passkeys page](docs/passkeys.png)
 
 Everything that writes to the key (deleting a passkey, adding or deleting an OATH account, changing the LED) sits behind a confirmation that names what it's about to do. The app never retries a wrong PIN, shows how many attempts are left, and drops its PIN session after two idle minutes.
 
-I left some things out on purpose: factory reset, PIN changes, seed backup and restore, and the OTP and secure-boot fuse commands. Those stay in the `rsk` command-line tool.
+The Security page can set or change the passkey PIN, blink the LED to identify a key and reboot it into BOOTSEL. I left some things out on purpose: factory reset, seed backup and restore, and the OTP and secure-boot fuse commands. Those stay in the `rsk` command-line tool.
 
 ## Status
 

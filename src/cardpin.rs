@@ -39,9 +39,19 @@ pub enum CredKind {
     PgpSetResetCode,
     PgpUnblockWithAdmin,
     PgpUnblockWithResetCode,
+    FidoSet,
+    FidoChange,
 }
 
 impl CredKind {
+    pub fn needs_current(self) -> bool {
+        self != CredKind::FidoSet
+    }
+
+    pub fn is_fido(self) -> bool {
+        matches!(self, CredKind::FidoSet | CredKind::FidoChange)
+    }
+
     pub fn title(self) -> &'static str {
         match self {
             CredKind::PivPin => "Change the PIV PIN",
@@ -52,6 +62,8 @@ impl CredKind {
             CredKind::PgpSetResetCode => "Set the OpenPGP reset code",
             CredKind::PgpUnblockWithAdmin => "Unblock the OpenPGP user PIN with the admin PIN",
             CredKind::PgpUnblockWithResetCode => "Unblock the OpenPGP user PIN with the reset code",
+            CredKind::FidoSet => "Set the passkey PIN",
+            CredKind::FidoChange => "Change the passkey PIN",
         }
     }
 
@@ -65,6 +77,8 @@ impl CredKind {
             CredKind::PgpSetResetCode => "Admin PIN",
             CredKind::PgpUnblockWithAdmin => "Admin PIN",
             CredKind::PgpUnblockWithResetCode => "Reset code",
+            CredKind::FidoSet => "",
+            CredKind::FidoChange => "Current passkey PIN",
         }
     }
 
@@ -77,6 +91,7 @@ impl CredKind {
             }
             CredKind::PgpAdmin => "New admin PIN",
             CredKind::PgpSetResetCode => "New reset code",
+            CredKind::FidoSet | CredKind::FidoChange => "New passkey PIN",
         }
     }
 
@@ -95,6 +110,12 @@ impl CredKind {
             CredKind::PgpSetResetCode => {
                 "At least 8 characters. It lets you unblock the user PIN later without the admin PIN."
             }
+            CredKind::FidoSet => {
+                "At least 4 characters. Sites ask for it when you sign in with a passkey. There is no unblock: if it locks, only a FIDO reset gets you back in, and that erases every passkey."
+            }
+            CredKind::FidoChange => {
+                "At least 4 characters. Eight wrong tries in total lock it for good, and then only a FIDO reset (which erases every passkey) gets you back in."
+            }
         }
     }
 
@@ -104,12 +125,14 @@ impl CredKind {
             CredKind::PgpUser | CredKind::PgpUnblockWithAdmin | CredKind::PgpUnblockWithResetCode => PW1_MIN,
             CredKind::PgpAdmin => PW3_MIN,
             CredKind::PgpSetResetCode => RC_MIN,
+            CredKind::FidoSet | CredKind::FidoChange => crate::pin::MIN_PIN_CODEPOINTS,
         }
     }
 
     pub fn max_len(self) -> usize {
         match self {
             CredKind::PivPin | CredKind::PivPuk | CredKind::PivUnblock => *PIV_LEN.end(),
+            CredKind::FidoSet | CredKind::FidoChange => crate::pin::MAX_PIN_BYTES,
             _ => PGP_MAX,
         }
     }
@@ -283,6 +306,7 @@ pub fn change(card: &mut dyn Card, kind: CredKind, current: &str, new: &str) -> 
         CredKind::PgpSetResetCode => pgp_set_reset_code(card, current, new),
         CredKind::PgpUnblockWithAdmin => pgp_unblock_admin(card, current, new),
         CredKind::PgpUnblockWithResetCode => pgp_unblock_rc(card, current, new),
+        CredKind::FidoSet | CredKind::FidoChange => Err("The passkey PIN is not changed over the card interface.".into()),
     }
 }
 

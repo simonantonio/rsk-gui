@@ -439,6 +439,25 @@ fn passkeys_audit_and_oath_against_the_emulator() {
     assert!(r.unwrap_err().msg.contains("tries left"));
 
     let pw = |t: &str| zeroize::Zeroizing::new(t.to_string());
+    let fido = |rig: &mut Rig, kind, cur: &str, new: &str| {
+        let Outcome::CredChanged { result, .. } =
+            rig.call(Cmd::CredChange { kind, current: pw(cur), new: pw(new) })
+        else {
+            panic!("fido pin")
+        };
+        result
+    };
+    use crate::cardpin::CredKind;
+    let e = fido(&mut rig, CredKind::FidoChange, "0000", "13579").unwrap_err();
+    assert!(e.msg.contains("wrong"), "{}", e.msg);
+    fido(&mut rig, CredKind::FidoChange, "2468", "13579").unwrap();
+    let Outcome::Unlocked(Ok(())) = rig.call(Cmd::Unlock(UnlockRequest {
+        pin: pw("13579"),
+        scope: Scope::Passkeys,
+    })) else {
+        panic!("new pin should unlock")
+    };
+    fido(&mut rig, CredKind::FidoChange, "13579", "2468").unwrap();
     let Outcome::PgpKeys(r) = rig.call(Cmd::PgpGenerate {
         name: "Test Person".into(),
         email: "test@example.com".into(),

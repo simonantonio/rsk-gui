@@ -106,6 +106,7 @@ pub enum Action {
     OathImport(Vec<Draft>),
     OathGenerate { raw_name: Vec<u8>, kind: Kind, period: u32, touch: bool },
     LedSet(LedSetting),
+    RebootBootsel,
 }
 
 pub struct Confirm {
@@ -685,6 +686,9 @@ impl App {
 
     pub fn run_action(&mut self, action: Action) {
         match action {
+            Action::RebootBootsel => {
+                self.send(Cmd::Reboot { bootsel: true }, "Rebooting into BOOTSEL");
+            }
             Action::DeletePasskey {
                 credential_id,
                 summary,
@@ -869,6 +873,8 @@ impl App {
                     u.ack = false;
                 }
             }
+            Outcome::Notice(Ok(msg)) => self.toast(msg, Tone::Good),
+            Outcome::Notice(Err(e)) => self.fail(&e),
             Outcome::Locked => {
                 self.toast("Locked", Tone::Info);
             }

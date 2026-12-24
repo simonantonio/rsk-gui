@@ -315,14 +315,16 @@ fn cred(app: &mut App, ctx: &egui::Context) {
             ui.add_space(4.0);
             ui.label(small_dim(kind.rules()));
             ui.add_space(8.0);
-            ui.label(dim(kind.current_label()));
-            ui.add(
-                TextEdit::singleline(&mut *f.current)
-                    .id(Id::unique("cred_current"))
-                    .password(true)
-                    .desired_width(f32::INFINITY),
-            );
-            ui.add_space(4.0);
+            if kind.needs_current() {
+                ui.label(dim(kind.current_label()));
+                ui.add(
+                    TextEdit::singleline(&mut *f.current)
+                        .id(Id::unique("cred_current"))
+                        .password(true)
+                        .desired_width(f32::INFINITY),
+                );
+                ui.add_space(4.0);
+            }
             ui.label(dim(kind.new_label()));
             ui.add(
                 TextEdit::singleline(&mut *f.new)
@@ -347,7 +349,7 @@ fn cred(app: &mut App, ctx: &egui::Context) {
             }
             ui.add_space(12.0);
             ui.horizontal(|ui| {
-                let ready = !f.current.is_empty() && !f.new.is_empty();
+                let ready = (!kind.needs_current() || !f.current.is_empty()) && !f.new.is_empty();
                 if ui.add_enabled(!busy && ready, primary_button("Change")).clicked() {
                     submit = true;
                 }

@@ -23,6 +23,8 @@ pub const PERM_ACFG: i64 = 0x20;
 const PROTOCOL: i64 = 2;
 const SUB_GET_RETRIES: i64 = 1;
 const SUB_GET_KEY_AGREEMENT: i64 = 2;
+const SUB_SET_PIN: i64 = 3;
+const SUB_CHANGE_PIN: i64 = 4;
 const SUB_GET_TOKEN_WITH_PERMISSIONS: i64 = 9;
 pub const MAX_PIN_BYTES: usize = 63;
 pub const MIN_PIN_CODEPOINTS: usize = 4;
@@ -150,6 +152,10 @@ pub fn client_pin(
         .ok_or_else(|| CtapErr::Protocol("empty clientPIN reply".into()))
 }
 
+fn client_pin_ack(ctap: &mut Ctap, ctl: &mut Control<'_>, fields: Value) -> Result<(), CtapErr> {
+    ctap.call(CTAP_CLIENT_PIN, Some(&fields), ctl).map(|_| ())
+}
+
 pub fn retries(ctap: &mut Ctap, ctl: &mut Control<'_>) -> Result<Retries, CtapErr> {
     let v = client_pin(
         ctap,
@@ -228,6 +234,57 @@ pub fn get_token_for(
     let mut tok = Zeroizing::new([0u8; 32]);
     tok.copy_from_slice(&plain);
     Ok(tok)
+}
+
+fn new_pin_enc(agreement: &Agreement, new_pin: &str) -> Zeroizing<Vec<u8>> {
+    let mut padded = Zeroizing::new(new_pin.as_bytes().to_vec());
+    padded.resize(64, 0);
+    Zeroizing::new(aes_encrypt(&agreement.aes, &padded))
+}
+
+pub fn set_pin(ctap: &mut Ctap, ctl: &mut Control<'_>, new_pin: &str) -> Result<(), CtapErr> {
+    validate_pin_text(new_pin).map_err(CtapErr::Protocol)?;
+    let agreement = key_agreement(ctap, ctl)?;
+    let enc = new_pin_enc(&agreement, new_pin);
+    let auth = hmac256(agreement.hmac.as_ref(), &enc);
+    client_pin_ack(
+        ctap,
+        ctl,
+        Value::Map(vec![
+            (iv(1), iv(PROTOCOL)),
+            (iv(2), iv(SUB_SET_PIN)),
+            (iv(3), agreement.platform_key.clone()),
+            (iv(4), cbor::bytes(&auth)),
+            (iv(5), cbor::bytes(&enc)),
+        ]),
+    )
+}
+
+pub fn change_pin(
+    ctap: &mut Ctap,
+    ctl: &mut Control<'_>,
+    current: &str,
+    new_pin: &str,
+) -> Result<(), CtapErr> {
+    validate_pin_text(new_pin).map_err(CtapErr::Protocol)?;
+    let agreement = key_agreement(ctap, ctl)?;
+    let enc = new_pin_enc(&agreement, new_pin);
+    let old = pin_hash_enc(&agreement, current);
+    let mut msg = Zeroizing::new(enc.to_vec());
+    msg.extend_from_slice(&old);
+    let auth = hmac256(agreement.hmac.as_ref(), &msg);
+    client_pin_ack(
+        ctap,
+        ctl,
+        Value::Map(vec![
+            (iv(1), iv(PROTOCOL)),
+            (iv(2), iv(SUB_CHANGE_PIN)),
+            (iv(3), agreement.platform_key.clone()),
+            (iv(4), cbor::bytes(&auth)),
+            (iv(5), cbor::bytes(&enc)),
+            (iv(6), cbor::bytes(&old)),
+        ]),
+    )
 }
 
 pub fn validate_pin_text(pin: &str) -> Result<(), String> {

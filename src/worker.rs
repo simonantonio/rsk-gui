@@ -118,6 +118,8 @@ pub struct UnlockRequest {
 
 pub enum Cmd {
     Snapshot,
+    Identify,
+    Reboot { bootsel: bool },
     Retries,
     Unlock(UnlockRequest),
     Lock,
@@ -189,6 +191,7 @@ pub struct ExportBundle {
 
 pub enum Outcome {
     Snapshot(Box<DeviceSnapshot>),
+    Notice(Result<String, OpError>),
     Retries(Result<Retries, OpError>),
     Unlocked(Result<(), UnlockFailure>),
     Passkeys(Result<PasskeyList, OpError>),
@@ -454,6 +457,8 @@ impl Worker {
         let id = req.id;
         let outcome = match req.cmd {
             Cmd::Snapshot => Outcome::Snapshot(Box::new(self.snapshot())),
+            Cmd::Identify => Outcome::Notice(device::identify().map_err(OpError::plain)),
+            Cmd::Reboot { bootsel } => Outcome::Notice(device::reboot(bootsel).map_err(OpError::plain)),
             Cmd::Retries => Outcome::Retries(self.retries()),
             Cmd::Unlock(u) => Outcome::Unlocked(self.unlock(id, u)),
             Cmd::Lock => {
@@ -512,7 +517,13 @@ impl Worker {
             ),
             Cmd::CredChange { kind, current, new } => Outcome::CredChanged {
                 kind,
-                result: self.cred_change(kind, &current, &new),
+                result: if kind.is_fido() {
+                    cardpin::check_new(kind, &new)
+                        .map_err(OpError::plain)
+                        .and_then(|()| self.fido_pin(id, kind, &current, &new))
+                } else {
+                    self.cred_change(kind, &current, &new)
+                },
             },
             Cmd::OathSetPin { pin } => Outcome::OathPinSet(self.oath_set_pin(id, &pin)),
             Cmd::OathDelete { raw_name, summary } => Outcome::OathDeleted {
@@ -745,6 +756,39 @@ impl Worker {
             }
         }
         out
+    }
+
+    fn fido_pin(&mut self, id: u64, kind: CredKind, current: &str, new: &str) -> Result<(), OpError> {
+        let mut ctap = self.open_ctap()?;
+        let r = self.with_ctl(id, 10, |ctl| match kind {
+            CredKind::FidoSet => pin::set_pin(&mut ctap, ctl, new),
+            _ => pin::change_pin(&mut ctap, ctl, current, new),
+        });
+        match r {
+            Ok(()) => {
+                self.held = None;
+                self.send(Event::Session(self.session()));
+                Ok(())
+            }
+            Err(CtapErr::Status(0x31)) => {
+                let left = self.with_ctl(id, 5, |ctl| pin::retries(&mut ctap, ctl)).ok();
+                Err(OpError::plain(match left {
+                    Some(r) => format!("That PIN is wrong. {} tries left.", r.left),
+                    None => "That PIN is wrong.".to_string(),
+                }))
+            }
+            Err(CtapErr::Status(0x32)) => Err(OpError::plain(
+                "The passkey PIN is locked for good. Only a FIDO reset (which erases every passkey) recovers it.",
+            )),
+            Err(CtapErr::Status(0x34)) => Err(OpError::plain(
+                "Too many wrong tries this time. Unplug the key, plug it back in and try again.",
+            )),
+            Err(CtapErr::Status(0x37)) => Err(OpError::plain(
+                "The key's PIN policy refused that PIN (too short, or too simple).",
+            )),
+            Err(CtapErr::Status(0x35)) => Err(OpError::plain("There is no passkey PIN set yet. Use Set PIN.")),
+            Err(e) => Err(self.ctap_err(e)),
+        }
     }
 
     fn cred_change(&mut self, kind: CredKind, current: &str, new: &str) -> Result<(), OpError> {
