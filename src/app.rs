@@ -313,11 +313,13 @@ pub struct ImportRow {
     pub skip: Option<String>,
     pub selected: bool,
     pub replaces: bool,
+    pub fixable: bool,
 }
 
 pub struct ImportState {
     pub rows: Vec<ImportRow>,
     pub touch_all: bool,
+    pub missing_codes: usize,
 }
 
 pub struct Revealed {

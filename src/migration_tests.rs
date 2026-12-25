@@ -188,3 +188,30 @@ fn four_worst_case_accounts_still_fit_in_one_qr_code() {
     let code = qrcode::QrCode::with_error_correction_level(links[0].as_bytes(), qrcode::EcLevel::M);
     assert!(code.is_ok(), "{} bytes", links[0].len());
 }
+
+#[test]
+fn batch_summary_counts_loaded_and_missing_codes() {
+    let mk = |n: usize| -> Vec<Draft> {
+        (0..n)
+            .map(|i| {
+                let mut d = Draft::blank();
+                d.name = format!("acct{i}");
+                d.secret = Zeroizing::new(vec![i as u8 + 1; 10]);
+                d
+            })
+            .collect()
+    };
+    let drafts = mk(9);
+    let refs: Vec<&Draft> = drafts.iter().collect();
+    let links = encode_links(&refs, 4, 99);
+    assert_eq!(links.len(), 3);
+    let one = batch_summary(&links[0]).unwrap();
+    assert_eq!((one.loaded, one.expected, one.accounts, one.missing()), (1, 3, 4, 2));
+    let two = batch_summary(&format!("{}\n{}", links[0].as_str(), links[2].as_str())).unwrap();
+    assert_eq!((two.loaded, two.missing(), two.accounts), (2, 1, 5));
+    let all = batch_summary(&format!("{}\n{}\n{}", links[0].as_str(), links[1].as_str(), links[2].as_str())).unwrap();
+    assert_eq!((all.loaded, all.missing(), all.accounts), (3, 0, 9));
+    let dup = batch_summary(&format!("{}\n{}", links[0].as_str(), links[0].as_str())).unwrap();
+    assert_eq!(dup.loaded, 1);
+    assert!(batch_summary("nothing here").is_none());
+}

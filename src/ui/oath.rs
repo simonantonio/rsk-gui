@@ -325,9 +325,14 @@ fn apply_scan(f: &mut AddForm, codes: Vec<zeroize::Zeroizing<String>>) {
         return;
     }
     let mut migration = 0;
+    let mut duplicate = 0;
     let mut plain = 0;
     for c in &codes {
         if c.starts_with("otpauth-migration://") {
+            if f.migration.split_whitespace().any(|t| t == c.as_str()) {
+                duplicate += 1;
+                continue;
+            }
             if !f.migration.is_empty() && !f.migration.ends_with('\n') {
                 f.migration.push('\n');
             }
@@ -338,10 +343,25 @@ fn apply_scan(f: &mut AddForm, codes: Vec<zeroize::Zeroizing<String>>) {
             plain += 1;
         }
     }
-    if migration > 0 {
+    if migration > 0 || duplicate > 0 {
         f.mode = AddMode::Migrate;
-        let total = f.migration.lines().filter(|l| l.starts_with("otpauth-migration://")).count();
-        f.notice = Some(format!("Read {migration} QR code(s). {total} loaded so far; load the next one or press Review."));
+        f.error = None;
+        let mut note = if migration == 0 {
+            "That code was already loaded.".to_string()
+        } else {
+            String::new()
+        };
+        if let Some(s) = migration::batch_summary(&f.migration) {
+            if s.missing() > 0 {
+                note.push_str(&format!(
+                    "Loaded {} of {} QR codes ({} accounts). Google splits an export across several codes: load the other {} before you press Review.",
+                    s.loaded, s.expected, s.accounts, s.missing()
+                ));
+            } else {
+                note.push_str(&format!("Loaded all {} QR code(s): {} accounts. Press Review.", s.loaded, s.accounts));
+            }
+        }
+        f.notice = Some(note);
     } else if plain > 0 {
         f.mode = AddMode::Uri;
         f.notice = Some("Read the QR code. Press Review.".into());
@@ -361,6 +381,7 @@ pub fn add_dialog(app: &mut App, ctx: &egui::Context) {
     let count = existing.len();
     let mut review: Option<Draft> = None;
     let mut import_items: Option<Vec<migration::MigrationItem>> = None;
+    let mut missing_codes = 0usize;
     let mut cancel = false;
     {
         let Some(f) = app.oath.add.as_mut() else { return };
@@ -415,7 +436,6 @@ pub fn add_dialog(app: &mut App, ctx: &egui::Context) {
                         ui.add(
                             TextEdit::singleline(&mut *f.uri)
                                 .id(Id::unique("oath_uri"))
-                                .password(!f.show_secret)
                                 .hint_text("otpauth://totp/Issuer:name?secret=...")
                                 .desired_width(f32::INFINITY),
                         );
@@ -427,7 +447,6 @@ pub fn add_dialog(app: &mut App, ctx: &egui::Context) {
                         ui.add(
                             TextEdit::multiline(&mut *f.migration)
                                 .id(Id::unique("oath_migration"))
-                                .password(!f.show_secret)
                                 .hint_text("otpauth-migration://offline?data=...")
                                 .desired_rows(4)
                                 .desired_width(f32::INFINITY),
@@ -506,7 +525,9 @@ pub fn add_dialog(app: &mut App, ctx: &egui::Context) {
                 }
                 ui.add_space(6.0);
                 ui.checkbox(&mut f.touch, "Require a touch every time the code is shown");
-                ui.checkbox(&mut f.show_secret, "Show the secret while typing");
+                if f.mode == AddMode::Manual {
+                    ui.checkbox(&mut f.show_secret, "Show the secret while typing");
+                }
                 if let Some(e) = &f.error {
                     ui.add_space(4.0);
                     ui.colored_label(BAD, e);
@@ -515,6 +536,8 @@ pub fn add_dialog(app: &mut App, ctx: &egui::Context) {
                 ui.horizontal(|ui| {
                     if ui.add_enabled(!busy, primary_button("Review...")).clicked() {
                         if f.mode == AddMode::Migrate {
+                            let summary = migration::batch_summary(&f.migration);
+                            missing_codes = summary.as_ref().map(|s| s.missing()).unwrap_or(0);
                             match migration::parse_links(&f.migration) {
                                 Ok(items) => import_items = Some(items),
                                 Err(e) => f.error = Some(e),
@@ -559,10 +582,10 @@ pub fn add_dialog(app: &mut App, ctx: &egui::Context) {
                 let name = oath::encode_name(it.draft.issuer.trim(), it.draft.name.trim(), it.draft.kind, it.draft.period);
                 let replaces = existing.iter().any(|n| n.as_slice() == name.as_bytes());
                 let valid = it.skip.is_none() && oath::validate_draft(&it.draft).is_ok();
-                ImportRow { draft: it.draft, skip: it.skip, selected: valid, replaces }
+                ImportRow { draft: it.draft, skip: it.skip, selected: valid, replaces, fixable: false }
             })
             .collect();
-        app.oath.import = Some(ImportState { rows, touch_all: false });
+        app.oath.import = Some(ImportState { rows, touch_all: false, missing_codes });
     } else if let Some(d) = review {
         let name = oath::validate_draft(&d).unwrap_or_default();
         let replaces = existing.iter().any(|n| n.as_slice() == name.as_bytes());
@@ -655,9 +678,27 @@ pub fn import_dialog(app: &mut App, ctx: &egui::Context) {
                 });
                 egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
                     for (i, r) in st.rows.iter_mut().enumerate() {
-                        let problem = r.skip.clone().or_else(|| oath::validate_draft(&r.draft).err());
+                        let stored_len =
+                            oath::encode_name(r.draft.issuer.trim(), r.draft.name.trim(), r.draft.kind, r.draft.period).len();
+                        let problem = r.skip.clone().or_else(|| {
+                            if stored_len > oath::NAME_MAX {
+                                Some(format!(
+                                    "the key stores at most {} bytes of issuer and name together, and this is {stored_len}. Shorten it by {}.",
+                                    oath::NAME_MAX,
+                                    stored_len - oath::NAME_MAX
+                                ))
+                            } else {
+                                oath::validate_draft(&r.draft).err()
+                            }
+                        });
                         if problem.is_some() {
+                            if r.skip.is_none() {
+                                r.fixable = true;
+                            }
                             r.selected = false;
+                        } else if r.fixable {
+                            r.fixable = false;
+                            r.selected = true;
                         }
                         ui.horizontal(|ui| {
                             ui.add_enabled(problem.is_none(), egui::Checkbox::without_text(&mut r.selected));
@@ -693,6 +734,15 @@ pub fn import_dialog(app: &mut App, ctx: &egui::Context) {
                 });
                 ui.add_space(8.0);
                 ui.checkbox(&mut st.touch_all, "Require a touch every time a code is shown");
+                if st.missing_codes > 0 {
+                    ui.colored_label(
+                        WARN,
+                        format!(
+                            "This export has {} more QR code(s) that you haven't loaded, so some accounts are missing here. Cancel and load them first, or import these now and the rest later.",
+                            st.missing_codes
+                        ),
+                    );
+                }
                 if over {
                     ui.colored_label(BAD, format!("The key holds 255 accounts and has {count}. Untick some."));
                 }

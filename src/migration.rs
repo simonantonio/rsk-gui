@@ -172,6 +172,51 @@ fn parse_payload(d: &[u8]) -> Result<Vec<MigrationItem>, String> {
     Ok(items)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatchSummary {
+    pub loaded: usize,
+    pub expected: usize,
+    pub accounts: usize,
+}
+
+impl BatchSummary {
+    pub fn missing(&self) -> usize {
+        self.expected.saturating_sub(self.loaded)
+    }
+}
+
+pub fn batch_summary(input: &str) -> Option<BatchSummary> {
+    let mut indexes: Vec<(u64, u64)> = Vec::new();
+    let mut accounts = 0usize;
+    let mut expected = 0usize;
+    for token in input.split_whitespace() {
+        let Some(rest) = token.strip_prefix(SCHEME) else { continue };
+        let query = rest.split_once('?').map(|(_, q)| q).unwrap_or("");
+        let Some(data) = query.split('&').find_map(|p| p.strip_prefix("data=")) else { continue };
+        let Ok(raw) = base64_decode(&percent_decode(data)) else { continue };
+        let mut r = Reader { d: &raw, at: 0 };
+        let (mut size, mut index, mut id) = (1u64, 0u64, 0u64);
+        while !r.done() {
+            match r.field() {
+                Ok((1, Value::Bytes(_))) => accounts += 1,
+                Ok((3, Value::Varint(v))) => size = v,
+                Ok((4, Value::Varint(v))) => index = v,
+                Ok((5, Value::Varint(v))) => id = v,
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        expected = expected.max(size as usize);
+        if !indexes.contains(&(id, index)) {
+            indexes.push((id, index));
+        }
+    }
+    if indexes.is_empty() {
+        return None;
+    }
+    Some(BatchSummary { loaded: indexes.len(), expected: expected.max(indexes.len()), accounts })
+}
+
 pub fn parse_links(input: &str) -> Result<Vec<MigrationItem>, String> {
     let mut items = Vec::new();
     let mut seen = 0usize;
